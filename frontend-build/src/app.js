@@ -1676,9 +1676,10 @@ els.reminderForm.addEventListener("submit", async (e) => {
   showToolToast(`Reminder set for ${minutes} min`);
 });
 
-for (const chip of document.querySelectorAll(".chip-btn")) {
+for (const chip of document.querySelectorAll(".chip-btn[data-quick-rem]")) {
   chip.addEventListener("click", async () => {
     const message = chip.dataset.quickRem;
+    if (!message) return;
     const minutes = Number(chip.dataset.quickMin || 25);
     await api("/api/reminders", { method: "POST", body: JSON.stringify({ message, minutes }) }).catch(() => {});
     loadRemindersUI();

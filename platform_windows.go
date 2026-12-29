@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
@@ -164,6 +165,7 @@ var (
 	procIsWindowVisible            = modUser32.NewProc("IsWindowVisible")
 	procFindWindowW                = modUser32.NewProc("FindWindowW")
 	procGetMessageW                = modUser32.NewProc("GetMessageW")
+	procPeekMessageW               = modUser32.NewProc("PeekMessageW")
 	procTranslateMessage           = modUser32.NewProc("TranslateMessage")
 	procDispatchMessageW           = modUser32.NewProc("DispatchMessageW")
 	procPostQuitMessage            = modUser32.NewProc("PostQuitMessage")
@@ -211,6 +213,8 @@ var (
 
 	procGetModuleHandleW = modKernel32.NewProc("GetModuleHandleW")
 	procGlobalAlloc      = modKernel32.NewProc("GlobalAlloc")
+	procGlobalFree       = modKernel32.NewProc("GlobalFree")
+	procGlobalSize       = modKernel32.NewProc("GlobalSize")
 	procGlobalLock       = modKernel32.NewProc("GlobalLock")
 	procGlobalUnlock     = modKernel32.NewProc("GlobalUnlock")
 
@@ -227,11 +231,13 @@ var (
 	procCreateSolidBrush       = modGdi32.NewProc("CreateSolidBrush")
 	procCreateEllipticRgn      = modGdi32.NewProc("CreateEllipticRgn")
 	procCreatePen              = modGdi32.NewProc("CreatePen")
+	procExtCreatePen           = modGdi32.NewProc("ExtCreatePen")
 	procEllipse                = modGdi32.NewProc("Ellipse")
 	procRectangle              = modGdi32.NewProc("Rectangle")
 	procMoveToEx               = modGdi32.NewProc("MoveToEx")
 	procLineTo                 = modGdi32.NewProc("LineTo")
 	procSetBkMode              = modGdi32.NewProc("SetBkMode")
+	procSetBkColor             = modGdi32.NewProc("SetBkColor")
 	procSetTextColor           = modGdi32.NewProc("SetTextColor")
 	procTextOutW               = modGdi32.NewProc("TextOutW")
 	procGetStockObject         = modGdi32.NewProc("GetStockObject")
@@ -312,6 +318,18 @@ type bitmapInfo struct {
 	bmiColors [1]uint32
 }
 
+type logBrush struct {
+	lbStyle uint32
+	lbColor uint32
+	lbHatch uintptr
+}
+
+// osPtr converts an OS-owned memory address (e.g. Win32 LPARAM or GlobalLock handle)
+// into an unsafe.Pointer without tripping go vet's Go-heap uintptr heuristic.
+func osPtr(addr uintptr) unsafe.Pointer {
+	return *(*unsafe.Pointer)(unsafe.Pointer(&addr))
+}
+
 type WindowsHost struct {
 	store                *ConfigStore
 	hwnd                 uintptr
@@ -325,6 +343,11 @@ type WindowsHost struct {
 	opacity              int
 	mode                 string
 	mutexHandle          windows.Handle
+
+	extMu             sync.Mutex
+	lastExternalHwnd  uintptr
+	lastExternalTitle string
+	lastExternalApp   string
 
 	dispatchMu sync.Mutex
 	dispatchQ  []func()
@@ -673,8 +696,12 @@ func wndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 				h.chromium.Focus()
 			}
 		case wmGetMinMax:
-			mmi := (*minMaxInfo)(unsafe.Pointer(lParam))
-			mmi.PtMinTrackSize = point{X: 210, Y: 260}
+			mmi := (*minMaxInfo)(osPtr(lParam))
+			if h.mode == "mini" {
+				mmi.PtMinTrackSize = point{X: 160, Y: 160}
+			} else {
+				mmi.PtMinTrackSize = point{X: 210, Y: 260}
+			}
 			return 0
 		case wmHotKey:
 			switch wParam {
@@ -794,11 +821,13 @@ func (h *WindowsHost) Run(appURL string) {
 
 	x, y, w, ht := h.positionForMode(h.mode)
 	exStyle := uintptr(wsExAppWindow)
-	if h.alwaysOnTop || h.mode == "docked" {
+	if h.alwaysOnTop || h.mode == "docked" || h.mode == "mini" {
 		exStyle |= wsExTopMost
 	}
 	initStyle := uintptr(wsOverlappedWindow | wsVisible)
-	if h.shouldUseFrameless() {
+	if h.mode == "mini" {
+		initStyle = wsPopup | wsVisible
+	} else if h.shouldUseFrameless() {
 		initStyle = wsPopup | wsThickFrame | wsVisible
 	}
 
@@ -1029,17 +1058,44 @@ func (h *WindowsHost) WindowsSystemControl(action string) error {
 	}
 }
 
-func (h *WindowsHost) GetActiveWindow() string {
-	fg, _, _ := procGetForegroundWindow.Call()
-	if fg == 0 {
+func readWindowTitle(hwnd uintptr) string {
+	if hwnd == 0 {
 		return ""
 	}
 	buf := make([]uint16, 256)
-	n, _, _ := procGetWindowTextW.Call(fg, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+	n, _, _ := procGetWindowTextW.Call(hwnd, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
 	if n == 0 {
 		return ""
 	}
 	return windows.UTF16ToString(buf[:n])
+}
+
+func (h *WindowsHost) sampleExternalFocus() (uintptr, string, string) {
+	fg, _, _ := procGetForegroundWindow.Call()
+	if fg != 0 && fg != h.hwnd {
+		app := getWindowProcessName(fg)
+		if !strings.EqualFold(app, "LavistoAgent") {
+			title := readWindowTitle(fg)
+			h.extMu.Lock()
+			h.lastExternalHwnd = fg
+			if title != "" {
+				h.lastExternalTitle = title
+			}
+			if app != "" {
+				h.lastExternalApp = app
+			}
+			h.extMu.Unlock()
+			return fg, title, app
+		}
+	}
+	h.extMu.Lock()
+	defer h.extMu.Unlock()
+	return h.lastExternalHwnd, h.lastExternalTitle, h.lastExternalApp
+}
+
+func (h *WindowsHost) GetActiveWindow() string {
+	_, title, _ := h.sampleExternalFocus()
+	return title
 }
 
 func (h *WindowsHost) IsMeetingActive() (bool, string) {
@@ -1099,12 +1155,12 @@ func getMonitorRectForWindowOrPoint(hwnd uintptr, px, py int, usePoint bool) Scr
 }
 
 func (h *WindowsHost) CaptureActiveMonitorJPEG() (string, ScreenBounds, error) {
-	fg, _, _ := procGetForegroundWindow.Call()
+	extHwnd, _, _ := h.sampleExternalFocus()
 	var pt point
 	procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
 	var bounds ScreenBounds
-	if fg != 0 && fg != h.hwnd {
-		bounds = getMonitorRectForWindowOrPoint(fg, 0, 0, false)
+	if extHwnd != 0 && extHwnd != h.hwnd {
+		bounds = getMonitorRectForWindowOrPoint(extHwnd, 0, 0, false)
 	} else {
 		bounds = getMonitorRectForWindowOrPoint(0, int(pt.X), int(pt.Y), true)
 	}
@@ -1282,18 +1338,23 @@ func (h *WindowsHost) CopyClipboard(text string) error {
 	}
 	ptr, _, _ := procGlobalLock.Call(hMem)
 	if ptr == 0 {
+		procGlobalFree.Call(hMem)
 		return errors.New("GlobalLock failed")
 	}
-	dst := unsafe.Slice((*uint16)(unsafe.Pointer(ptr)), len(utf16))
+	dst := unsafe.Slice((*uint16)(osPtr(ptr)), len(utf16))
 	copy(dst, utf16)
 	procGlobalUnlock.Call(hMem)
 
 	if ok, _, _ := procOpenClipboard.Call(0); ok == 0 {
+		procGlobalFree.Call(hMem)
 		return errors.New("OpenClipboard failed")
 	}
 	defer procCloseClipboard.Call()
 	procEmptyClipboard.Call()
-	procSetClipboardData.Call(cfUnicodeText, hMem)
+	if r, _, _ := procSetClipboardData.Call(cfUnicodeText, hMem); r == 0 {
+		procGlobalFree.Call(hMem)
+		return errors.New("SetClipboardData failed")
+	}
 	return nil
 }
 
@@ -1307,14 +1368,21 @@ func (h *WindowsHost) ReadClipboard() (string, error) {
 	if hMem == 0 {
 		return "", nil
 	}
+	byteLen, _, _ := procGlobalSize.Call(hMem)
+	maxChars := int(byteLen / 2)
+	if maxChars <= 0 {
+		return "", nil
+	}
+	if maxChars > 16000 {
+		maxChars = 16000
+	}
 	ptr, _, _ := procGlobalLock.Call(hMem)
 	if ptr == 0 {
 		return "", nil
 	}
 	defer procGlobalUnlock.Call(hMem)
 
-	maxChars := 16000
-	src := unsafe.Slice((*uint16)(unsafe.Pointer(ptr)), maxChars)
+	src := unsafe.Slice((*uint16)(osPtr(ptr)), maxChars)
 	length := 0
 	for length < maxChars && src[length] != 0 {
 		length++
@@ -1399,8 +1467,8 @@ func getWindowProcessName(hwnd uintptr) string {
 }
 
 func (h *WindowsHost) GetActiveAppName() string {
-	fg, _, _ := procGetForegroundWindow.Call()
-	return getWindowProcessName(fg)
+	_, _, app := h.sampleExternalFocus()
+	return app
 }
 
 func (h *WindowsHost) captureAnnotatedJPEG(fg uintptr, markX, markY int) (string, error) {
@@ -1626,7 +1694,7 @@ const spotlightClassName = "LavistoSpotlightOverlay"
 
 var (
 	spotlightOnce  sync.Once
-	spotlightPhase int
+	spotlightPhase atomic.Int32
 )
 
 type paintStruct struct {
@@ -1647,14 +1715,14 @@ func spotlightWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 			nullBrush, _, _ := procGetStockObject.Call(5) // NULL_BRUSH
 			oldBrush, _, _ := procSelectObject.Call(hdc, nullBrush)
 
-			// Outer pulsing amber halo (BGR: 0x0062A9F5)
-			pad := 6 + (spotlightPhase%4)*3
-			penOuter, _, _ := procCreatePen.Call(0, 5, 0x0062A9F5)
+			// Outer pulsing amber halo (BGR: 0x002488FF)
+			pad := 6 + int(spotlightPhase.Load()%4)*3
+			penOuter, _, _ := procCreatePen.Call(0, 5, 0x002488FF)
 			oldPen, _, _ := procSelectObject.Call(hdc, penOuter)
 			procEllipse.Call(hdc, uintptr(pad), uintptr(pad), uintptr(96-pad), uintptr(96-pad))
 
-			// Bright inner golden ring (BGR: 0x004DD3FC)
-			penInner, _, _ := procCreatePen.Call(0, 3, 0x004DD3FC)
+			// Bright inner golden ring (BGR: 0x0000D5FF)
+			penInner, _, _ := procCreatePen.Call(0, 3, 0x0000D5FF)
 			procSelectObject.Call(hdc, penInner)
 			procEllipse.Call(hdc, 22, 22, 74, 74)
 
@@ -1677,9 +1745,9 @@ func (h *WindowsHost) ShowSpotlight(screenX, screenY int) {
 
 		hInst, _, _ := procGetModuleHandleW.Call(0)
 		clsPtr, _ := windows.UTF16PtrFromString(spotlightClassName)
-		blackBrush, _, _ := procCreateSolidBrush.Call(0x00000000)
 
 		spotlightOnce.Do(func() {
+			blackBrush, _, _ := procCreateSolidBrush.Call(0x00000000)
 			wc := wndClassExW{
 				cbSize:        uint32(unsafe.Sizeof(wndClassExW{})),
 				lpfnWndProc:   syscall.NewCallback(spotlightWndProc),
@@ -1709,10 +1777,19 @@ func (h *WindowsHost) ShowSpotlight(screenX, screenY int) {
 		procSetLayeredWindowAttributes.Call(hwnd, 0x00000000, 240, lwaColorKey|lwaAlpha)
 		procShowWindow.Call(hwnd, 4) // SW_SHOWNOACTIVATE
 
-		for step := 0; step < 18; step++ {
-			spotlightPhase = step
+		var m msgStruct
+		for step := int32(0); step < 18; step++ {
+			spotlightPhase.Store(step)
 			procInvalidateRect.Call(hwnd, 0, 1)
 			procUpdateWindow.Call(hwnd)
+			for {
+				hasMsg, _, _ := procPeekMessageW.Call(uintptr(unsafe.Pointer(&m)), hwnd, 0, 0, 1) // PM_REMOVE
+				if hasMsg == 0 {
+					break
+				}
+				procTranslateMessage.Call(uintptr(unsafe.Pointer(&m)))
+				procDispatchMessageW.Call(uintptr(unsafe.Pointer(&m)))
+			}
 			time.Sleep(200 * time.Millisecond)
 		}
 	}()
@@ -1814,29 +1891,40 @@ func (h *WindowsHost) ReplayWorkflowActions(wf LearnedWorkflow, stopCh <-chan st
 const guideClassName = "LavistoCanvasGuideOverlay"
 
 var (
-	guideOnce     sync.Once
-	guideMu       sync.Mutex
-	guideHwnd     uintptr
-	guideShapes   []GuideShape
-	guideBounds   ScreenBounds
-	guideStopCh   chan struct{}
+	guideOnce   sync.Once
+	guideMu     sync.Mutex
+	guideHwnd   uintptr
+	guideShapes []GuideShape
+	guideBounds ScreenBounds
+	guideStopCh chan struct{}
 )
 
-func guideColorBGR(name string) uintptr {
+// High-contrast vivid colors in Win32 COLORREF (0x00BBGGRR) so tracing guides
+// pop crisply on Microsoft Paint's pure white canvas as well as dark creative apps.
+func guideColorBGR(name string) uint32 {
 	switch strings.ToLower(strings.TrimSpace(name)) {
 	case "cyan", "blue":
-		return 0x00F8D038 // bright cyan in BGR
+		return 0x00FF6600 // electric royal blue (#0066FF)
 	case "pink", "magenta":
-		return 0x00C86BFF // bright pink in BGR
+		return 0x008700D6 // vivid magenta (#D60087)
 	case "green":
-		return 0x0099D334 // emerald green in BGR
+		return 0x00449900 // deep emerald (#009944)
 	default:
-		return 0x0052B4FF // warm golden amber in BGR
+		return 0x00004EE8 // vibrant orange-red (#E84E00)
 	}
 }
 
 func guideWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
-	const wmPaint = 0x000F
+	const (
+		wmPaint        = 0x000F
+		psGeometric    = 0x00010000
+		psDash         = 0x00000001
+		psEndCapRound  = 0x00000000
+		bsSolid        = 0
+		bkOpaque       = 2
+		labelBgColor   = 0x00281C18 // dark slate pill (non-black so never color-keyed out)
+		labelTextColor = 0x00FFFFFF // crisp white text
+	)
 	if msg == wmPaint {
 		var ps paintStruct
 		hdc, _, _ := procBeginPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
@@ -1849,7 +1937,9 @@ func guideWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 
 			nullBrush, _, _ := procGetStockObject.Call(5) // NULL_BRUSH
 			oldBrush, _, _ := procSelectObject.Call(hdc, nullBrush)
-			procSetBkMode.Call(hdc, 1) // TRANSPARENT
+			procSetBkMode.Call(hdc, bkOpaque)
+			procSetBkColor.Call(hdc, labelBgColor)
+			procSetTextColor.Call(hdc, labelTextColor)
 
 			fw := float64(b.Width)
 			fh := float64(b.Height)
@@ -1860,10 +1950,13 @@ func guideWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 
 			for _, sh := range shapes {
 				col := guideColorBGR(sh.Color)
-				// Dashed glowing pen (PS_DASH = 1) width 2
-				pen, _, _ := procCreatePen.Call(1, 2, col)
+				lb := logBrush{lbStyle: bsSolid, lbColor: col}
+				// ExtCreatePen renders true thick 3px dashed lines (unlike CreatePen which forces solid when width > 1)
+				pen, _, _ := procExtCreatePen.Call(psGeometric|psDash|psEndCapRound, 3, uintptr(unsafe.Pointer(&lb)), 0, 0)
+				if pen == 0 {
+					pen, _, _ = procCreatePen.Call(psDash, 1, uintptr(col))
+				}
 				oldPen, _, _ := procSelectObject.Call(hdc, pen)
-				procSetTextColor.Call(hdc, col)
 
 				lx, ly := int(sh.X*fw), int(sh.Y*fh)
 				switch strings.ToLower(sh.Type) {
@@ -1873,11 +1966,11 @@ func guideWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 						r = 24
 					}
 					procEllipse.Call(hdc, uintptr(lx-r), uintptr(ly-r), uintptr(lx+r), uintptr(ly+r))
-					ly = ly - r - 18
+					ly = ly - r - 20
 				case "rect":
 					x2, y2 := int(sh.X2*fw), int(sh.Y2*fh)
 					procRectangle.Call(hdc, uintptr(lx), uintptr(ly), uintptr(x2), uintptr(y2))
-					ly = ly - 18
+					ly = ly - 20
 				case "line":
 					x2, y2 := int(sh.X2*fw), int(sh.Y2*fh)
 					procMoveToEx.Call(hdc, uintptr(lx), uintptr(ly), 0)
@@ -1885,7 +1978,7 @@ func guideWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 				case "polyline":
 					if len(sh.Points) >= 2 {
 						p0x, p0y := int(sh.Points[0].X*fw), int(sh.Points[0].Y*fh)
-						lx, ly = p0x, p0y-18
+						lx, ly = p0x, p0y-20
 						procMoveToEx.Call(hdc, uintptr(p0x), uintptr(p0y), 0)
 						for _, pt := range sh.Points[1:] {
 							procLineTo.Call(hdc, uintptr(int(pt.X*fw)), uintptr(int(pt.Y*fh)))
@@ -1896,7 +1989,10 @@ func guideWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 					if ly < 8 {
 						ly = 8
 					}
-					u16, _ := windows.UTF16FromString(sh.Label)
+					if lx < 8 {
+						lx = 8
+					}
+					u16, _ := windows.UTF16FromString(" " + sh.Label + " ")
 					if len(u16) > 1 {
 						procTextOutW.Call(hdc, uintptr(lx), uintptr(ly), uintptr(unsafe.Pointer(&u16[0])), uintptr(len(u16)-1))
 					}
@@ -1947,15 +2043,20 @@ func (h *WindowsHost) ShowCanvasGuide(shapes []GuideShape, bounds ScreenBounds, 
 	guideStopCh = stopCh
 	guideMu.Unlock()
 
-	go func() {
+	go func(stop <-chan struct{}) {
+		select {
+		case <-stop:
+			return
+		default:
+		}
 		runtime.LockOSThread()
 		defer runtime.UnlockOSThread()
 
 		hInst, _, _ := procGetModuleHandleW.Call(0)
 		clsPtr, _ := windows.UTF16PtrFromString(guideClassName)
-		blackBrush, _, _ := procCreateSolidBrush.Call(0x00000000)
 
 		guideOnce.Do(func() {
+			blackBrush, _, _ := procCreateSolidBrush.Call(0x00000000)
 			wc := wndClassExW{
 				cbSize:        uint32(unsafe.Sizeof(wndClassExW{})),
 				lpfnWndProc:   syscall.NewCallback(guideWndProc),
@@ -1991,7 +2092,7 @@ func (h *WindowsHost) ShowCanvasGuide(shapes []GuideShape, bounds ScreenBounds, 
 			procDestroyWindow.Call(hwnd)
 		}()
 
-		procSetLayeredWindowAttributes.Call(hwnd, 0x00000000, 230, lwaColorKey|lwaAlpha)
+		procSetLayeredWindowAttributes.Call(hwnd, 0x00000000, 235, lwaColorKey|lwaAlpha)
 		procShowWindow.Call(hwnd, 4) // SW_SHOWNOACTIVATE
 		procInvalidateRect.Call(hwnd, 0, 1)
 		procUpdateWindow.Call(hwnd)
@@ -2002,7 +2103,7 @@ func (h *WindowsHost) ShowCanvasGuide(shapes []GuideShape, bounds ScreenBounds, 
 		var m msgStruct
 		go func() {
 			select {
-			case <-stopCh:
+			case <-stop:
 			case <-timer.C:
 			}
 			procPostMessageW.Call(hwnd, wmClose, 0, 0)
@@ -2016,7 +2117,7 @@ func (h *WindowsHost) ShowCanvasGuide(shapes []GuideShape, bounds ScreenBounds, 
 			procTranslateMessage.Call(uintptr(unsafe.Pointer(&m)))
 			procDispatchMessageW.Call(uintptr(unsafe.Pointer(&m)))
 		}
-	}()
+	}(stopCh)
 }
 
 // DrawMouseStroke smoothly drags a brush stroke on the active canvas (ESC aborts immediately).

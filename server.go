@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -514,6 +515,21 @@ func (s *Server) handleLiveSession(w http.ResponseWriter, r *http.Request) {
 					"action": map[string]any{
 						"type":        "string",
 						"description": "One of: play_pause, next_track, prev_track, volume_up, volume_down, volume_mute",
+					},
+				},
+				"required": []string{"action"},
+			},
+		},
+		{
+			"type":        "function",
+			"name":        "windows_system_control",
+			"description": "Controls Windows OS settings and actions like Dark/Light mode, snapping windows, locking the screen, opening Snipping Tool, or opening Wi-Fi/Bluetooth/Display/Sound/Windows Update settings.",
+			"parameters": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"action": map[string]any{
+						"type":        "string",
+						"description": "One of: dark_mode, light_mode, lock_screen, show_desktop, snap_left, snap_right, quick_settings, notifications, snip_screenshot, open_wifi, open_bluetooth, open_display, open_sound, open_windows_update, open_copilot_key_settings",
 					},
 				},
 				"required": []string{"action"},
@@ -1154,6 +1170,26 @@ func (s *Server) handleNotes(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func isNewerVersion(latest, current string) bool {
+	parse := func(v string) [3]int {
+		v = strings.TrimPrefix(strings.TrimSpace(v), "v")
+		parts := strings.Split(v, ".")
+		var out [3]int
+		for i := 0; i < 3 && i < len(parts); i++ {
+			n, _ := strconv.Atoi(strings.TrimSpace(parts[i]))
+			out[i] = n
+		}
+		return out
+	}
+	a, b := parse(latest), parse(current)
+	for i := 0; i < 3; i++ {
+		if a[i] != b[i] {
+			return a[i] > b[i]
+		}
+	}
+	return false
+}
+
 func (s *Server) handleUpdateCheck(w http.ResponseWriter, r *http.Request) {
 	req, _ := http.NewRequest(http.MethodGet, updateVersionURL, nil)
 	req.Header.Set("User-Agent", "LavistoDesktopAgent/"+AppVersion)
@@ -1192,7 +1228,7 @@ func (s *Server) handleUpdateCheck(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"currentVersion":  AppVersion,
 		"latestVersion":   meta.Version,
-		"updateAvailable": meta.Version != AppVersion && meta.Version > AppVersion,
+		"updateAvailable": isNewerVersion(meta.Version, AppVersion),
 		"downloadUrl":     dl,
 		"notes":           meta.Notes,
 	})

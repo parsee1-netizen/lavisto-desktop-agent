@@ -1,5 +1,5 @@
 {
-  "version": "2.4.0",
+  "version": "2.4.1",
   "downloadUrl": "https://github.com/parsee1-netizen/lavisto-desktop-agent/raw/main/Lavisto-Agent-Setup.exe",
-  "notes": "Interactive Visual Paint & App Coach: automatically notices when you open Microsoft Paint (or creative/desktop apps), spotlights tools, projects glowing click-through tracing guide lines directly onto your Paint canvas so you can paint right over them step-by-step, and can optionally demonstrate brush strokes."
+  "notes": "Critical stability & bugfix release: fixes UI startup crash from missing Docked Mode button, restores windows_system_control Live tool, upgrades Paint canvas guide to crisp high-contrast thick dashed lines with readable label pills, preserves Paint/app focus when clicking Lavisto, fixes Mini Orb circular sizing, fixes Copilot chip buttons, and eliminates GDI/clipboard leaks."
 }
