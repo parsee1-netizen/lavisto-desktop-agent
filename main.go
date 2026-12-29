@@ -11,12 +11,13 @@ func main() {
 	store := NewConfigStore()
 	assistant := NewAssistantStore(store.Dir())
 	workflows := NewWorkflowStore(store.Dir())
+	routines := NewRoutineStore(store.Dir())
 	host := newPlatformHost(store)
 	if host == nil {
 		return
 	}
 
-	srv := NewServer(store, assistant, workflows, host)
+	srv := NewServer(store, assistant, workflows, routines, host)
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

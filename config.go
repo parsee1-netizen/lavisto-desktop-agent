@@ -9,7 +9,7 @@ import (
 	"sync"
 )
 
-const AppVersion = "2.5.3"
+const AppVersion = "2.6.0"
 
 type AppConfig struct {
 	APIKey                string `json:"-"`
@@ -28,7 +28,13 @@ type AppConfig struct {
 	BriefingTime          string `json:"briefingTime"`     // "HH:MM" 24h local time
 	BriefingTopics        string `json:"briefingTopics"`   // e.g. "weather, top tech news, my tasks"
 	LastBriefingDate      string `json:"lastBriefingDate"` // "YYYY-MM-DD"
-	Opacity               int    `json:"opacity"`          // 45..100
+	SmartClipboard        bool   `json:"smartClipboard"`
+	SubtitleOverlay       bool   `json:"subtitleOverlay"`
+	TranslateTargetLang   string `json:"translateTargetLang"` // "" = live captions, or e.g. "Persian", "Spanish"
+	WellnessCoach         bool   `json:"wellnessCoach"`
+	WellnessIntervalMin   int    `json:"wellnessIntervalMin"`
+	SystemAudioEnabled    bool   `json:"systemAudioEnabled"`
+	Opacity               int    `json:"opacity"` // 45..100
 	AutoConnect           bool   `json:"autoConnect"`
 	CameraEnabled         bool   `json:"cameraEnabled"`
 	MicEnabled            bool   `json:"micEnabled"`
@@ -68,6 +74,12 @@ func defaultConfig() AppConfig {
 		BriefingTime:          "09:00",
 		BriefingTopics:        "today's weather, top headlines, and my reminders",
 		LastBriefingDate:      "",
+		SmartClipboard:        true,
+		SubtitleOverlay:       false,
+		TranslateTargetLang:   "",
+		WellnessCoach:         false,
+		WellnessIntervalMin:   20,
+		SystemAudioEnabled:    false,
 		Opacity:               100,
 		AutoConnect:           true,
 		CameraEnabled:         true,

@@ -1291,3 +1291,113 @@ kbd {
   border-color: rgba(245, 169, 98, 0.45);
   color: var(--amber);
 }
+
+/* Floating AI Reference Art Card */
+.ref-image-card {
+  position: absolute;
+  left: 10px;
+  bottom: 92px;
+  width: 176px;
+  z-index: 24;
+  border-radius: 14px;
+  background: rgba(14, 18, 30, 0.94);
+  border: 1px solid rgba(245, 169, 98, 0.45);
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.65);
+  padding: 7px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  backdrop-filter: blur(12px);
+}
+
+.ref-image-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.ref-image-title {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--amber);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ref-close-btn {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 3px;
+}
+.ref-close-btn:hover {
+  color: var(--text);
+}
+
+.ref-image-card img {
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  object-fit: cover;
+  border-radius: 9px;
+  background: #0b0d14;
+}
+
+.ref-image-actions {
+  display: flex;
+  gap: 4px;
+}
+.ref-image-actions .chip-btn {
+  flex: 1;
+  padding: 4px 5px;
+  font-size: 10px;
+  text-align: center;
+}
+
+/* Smart Clipboard Action Pill Bar */
+.clipboard-pill-bar {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: 84px;
+  z-index: 25;
+  border-radius: 12px;
+  background: rgba(16, 20, 34, 0.94);
+  border: 1px solid rgba(96, 165, 250, 0.45);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
+  padding: 7px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  backdrop-filter: blur(12px);
+}
+
+.clip-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.clip-preview {
+  font-size: 10.5px;
+  color: #bfdbfe;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.clip-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.clip-act-btn {
+  padding: 3px 8px;
+  font-size: 10.5px;
+}

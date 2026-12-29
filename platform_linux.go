@@ -139,6 +139,19 @@ func (h *LinuxDevHost) TypeTextIntoActiveApp(text string, pressEnter bool) error
 	return nil
 }
 
+func (h *LinuxDevHost) CaptureScreenRegionInteractive() (string, error) {
+	return "", errors.New("interactive screen snip runs on Windows")
+}
+
+func (h *LinuxDevHost) UpdateSubtitleOverlay(enabled bool, speaker, text string) {
+	log.Printf("[dev] SubtitleOverlay(enabled=%v, %s: %s)", enabled, speaker, text)
+}
+
+func (h *LinuxDevHost) OpenInPaint(filePath string) error {
+	log.Printf("[dev] OpenInPaint(%s)", filePath)
+	return nil
+}
+
 func platformGetAutoStart() bool       { return false }
 func platformSetAutoStart(bool) error  { return nil }
 func platformGetCopilotTakeover() bool { return false }

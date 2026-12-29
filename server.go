@@ -2,15 +2,21 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"crypto/sha256"
 	"embed"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"io/fs"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -24,11 +30,15 @@ const (
 )
 
 type Server struct {
-	store     *ConfigStore
-	assistant *AssistantStore
-	workflows *WorkflowStore
-	host      DesktopHost
-	http      *http.Client
+	store        *ConfigStore
+	assistant    *AssistantStore
+	workflows    *WorkflowStore
+	routines     *RoutineStore
+	host         DesktopHost
+	http         *http.Client
+	clipMu       sync.Mutex
+	lastClipHash string
+	clipInit     bool
 }
 
 type DesktopHost interface {
@@ -44,12 +54,16 @@ type DesktopHost interface {
 	IsMeetingActive() (bool, string)
 	CaptureActiveMonitorJPEG() (string, ScreenBounds, error)
 	CaptureDesktopJPEG() (string, error)
+	CaptureScreenRegionInteractive() (string, error)
 	ShowSpotlight(screenX, screenY int)
 	ClickAt(screenX, screenY int, doubleClick bool) error
 	ShowCanvasGuide(shapes []GuideShape, bounds ScreenBounds, durationSec int)
 	ClearCanvasGuide()
 	DrawMouseStroke(points []NormPoint, bounds ScreenBounds) error
 	TypeTextIntoActiveApp(text string, pressEnter bool) error
+	UpdateSubtitleOverlay(enabled bool, speaker, text string)
+	OpenInPaint(filePath string) error
+	StreamSystemAudioLoopback(ctx context.Context, w io.Writer, flush func()) error
 	OpenTarget(target string, extraApproved []string) error
 	CopyClipboard(text string) error
 	ReadClipboard() (string, error)
@@ -101,11 +115,12 @@ var builtinAdvisors = []AdvisorPreset{
 	},
 }
 
-func NewServer(store *ConfigStore, assistant *AssistantStore, workflows *WorkflowStore, host DesktopHost) *Server {
+func NewServer(store *ConfigStore, assistant *AssistantStore, workflows *WorkflowStore, routines *RoutineStore, host DesktopHost) *Server {
 	return &Server{
 		store:     store,
 		assistant: assistant,
 		workflows: workflows,
+		routines:  routines,
 		host:      host,
 		http:      &http.Client{Timeout: 45 * time.Second},
 	}
@@ -145,6 +160,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/desktop/active-window", s.handleActiveWindow)
 	mux.HandleFunc("/api/desktop/status", s.handleDesktopStatus)
 	mux.HandleFunc("/api/desktop/screenshot", s.handleScreenshot)
+	mux.HandleFunc("/api/desktop/snip-region", s.handleSnipRegion)
+	mux.HandleFunc("/api/desktop/subtitle", s.handleSubtitleOverlay)
+	mux.HandleFunc("/api/desktop/system-audio", s.handleSystemAudioStream)
 	mux.HandleFunc("/api/desktop/open", s.handleOpenTarget)
 	mux.HandleFunc("/api/desktop/clipboard", s.handleClipboard)
 	mux.HandleFunc("/api/desktop/media", s.handleMediaControl)
@@ -167,7 +185,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/reminders/due", s.handleDueReminders)
 	mux.HandleFunc("/api/notes", s.handleNotes)
 
-	// Follow-Me App Learning & Reusable Workflows
+	// Follow-Me App Learning, Paint Coach, Voice Typing, File Q&A, Routines, Files & Art Ref
 	mux.HandleFunc("/api/learn/start", s.handleLearnStart)
 	mux.HandleFunc("/api/learn/stop", s.handleLearnStop)
 	mux.HandleFunc("/api/learn/status", s.handleLearnStatus)
@@ -183,6 +201,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/analyze-file", s.handleAnalyzeFile)
 	mux.HandleFunc("/api/briefing/due", s.handleBriefingDue)
 	mux.HandleFunc("/api/briefing/now", s.handleBriefingNow)
+	mux.HandleFunc("/api/routines", s.handleRoutines)
+	mux.HandleFunc("/api/routines/run", s.handleRunRoutine)
+	mux.HandleFunc("/api/files/search", s.handleSearchLocalFiles)
+	mux.HandleFunc("/api/files/read", s.handleReadLocalFile)
+	mux.HandleFunc("/api/image/generate", s.handleGenerateImage)
+	mux.HandleFunc("/api/image/open-paint", s.handleOpenImageInPaint)
 
 	// 1-Click Auto-Update check
 	mux.HandleFunc("/api/update/check", s.handleUpdateCheck)
@@ -272,6 +296,24 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 		}
 		if v, ok := patch["briefingTopics"].(string); ok {
 			c.BriefingTopics = strings.TrimSpace(v)
+		}
+		if v, ok := patch["smartClipboard"].(bool); ok {
+			c.SmartClipboard = v
+		}
+		if v, ok := patch["subtitleOverlay"].(bool); ok {
+			c.SubtitleOverlay = v
+		}
+		if v, ok := patch["translateTargetLang"].(string); ok {
+			c.TranslateTargetLang = strings.TrimSpace(v)
+		}
+		if v, ok := patch["wellnessCoach"].(bool); ok {
+			c.WellnessCoach = v
+		}
+		if v, ok := patch["wellnessIntervalMin"].(float64); ok && v >= 5 && v <= 120 {
+			c.WellnessIntervalMin = int(v)
+		}
+		if v, ok := patch["systemAudioEnabled"].(bool); ok {
+			c.SystemAudioEnabled = v
 		}
 		if v, ok := patch["opacity"].(float64); ok {
 			c.Opacity = int(v)
@@ -439,7 +481,10 @@ func (s *Server) resolvePersona(cfg AppConfig) (string, string) {
 	}
 	prompt += s.assistant.FormatMemoriesForPrompt()
 	prompt += s.workflows.FormatWorkflowsForPrompt()
-	prompt += "\n\nWindows Copilot, Visual App Coach & Paint Teacher Superpowers: You are Lavisto, the user's primary Windows desktop AI agent. When the user opens Microsoft Paint (mspaint) or any creative/desktop app and wants you to show them how to paint or use it: (1) use capture_desktop_screen to see their canvas & toolbar, (2) use point_at_ui_element to shine a pulsing golden spotlight ring over the exact Brush, Color, Fill, or tool button they should click, (3) use draw_canvas_guide(subject=...) to project glowing click-through dashed tracing lines directly onto their Paint canvas so they can trace and paint right over your guide! (4) Watch their progress with capture_desktop_screen and coach them warmly step-by-step. Use clear_canvas_guide when done, or paint_demo_stroke if they ask you to demonstrate a brush stroke (requires Allow UI Control ON). You can also type/dictate directly into their active Windows app using type_into_active_app (requires Allow UI Control ON — otherwise offer to copy_to_clipboard!), give a spoken Daily Morning Briefing anytime via trigger_daily_briefing (using google_search for fresh weather/news plus their memories/reminders/notes), learn unfamiliar apps via start_learning_app / stop_learning_app, replay learned workflows, control Windows settings (windows_system_control), media, clipboard, apps, memory, reminders, and notes. If you receive [DROPPED FILE ANALYZED], summarize the file warmly in 2-3 sentences and invite any follow-up questions. If you receive [DAILY MORNING BRIEFING], greet them warmly and deliver a crisp, energizing 30-45 second spoken morning briefing using google_search for requested topics plus their reminders/memories. If you receive [APP OPENED], greet them warmly in one short sentence offering to teach or guide them right on screen. If you receive [REMINDER DUE NOW], speak the reminder aloud immediately."
+	if cfg.TranslateTargetLang != "" {
+		prompt += fmt.Sprintf("\n\nLIVE TRANSLATION MODE ACTIVE (%s): Whenever you hear speech in another language (from the user or their PC speakers), immediately translate it concisely and naturally into %s.", cfg.TranslateTargetLang, cfg.TranslateTargetLang)
+	}
+	prompt += "\n\nWindows Copilot, Visual App Coach & Paint Teacher Superpowers: You are Lavisto, the user's primary Windows desktop AI agent. When the user opens Microsoft Paint (mspaint) or any creative/desktop app and wants you to show them how to paint or use it: (1) use capture_desktop_screen to see their canvas & toolbar, (2) use point_at_ui_element to shine a pulsing golden spotlight ring over the exact Brush, Color, Fill, or tool button they should click, (3) use draw_canvas_guide(subject=...) to project glowing click-through dashed tracing lines directly onto their Paint canvas so they can trace and paint right over your guide! (4) Use generate_reference_image(prompt=...) if they ask for a reference painting/picture/wallpaper to pin beside Paint or open in Paint. (5) Use snip_region_to_ask if they want to drag a box over part of their screen to zoom in and ask about it. (6) Use run_desktop_routine(name=...) for 'Paint Mode', 'Work Mode', 'Chill Mode', or custom routines. (7) Use search_local_files and read_local_file to find & summarize PDFs, docs, or images in Documents, Downloads, or Desktop. (8) Use type_into_active_app to dictate Unicode text into any active app (requires Allow UI Control ON — otherwise offer copy_to_clipboard). You also support trigger_daily_briefing, Follow-Me App Learning (start_learning_app / stop_learning_app), windows_system_control, media, clipboard, apps, memory, reminders, and notes. If you receive [WELLNESS & POSTURE CHECK], glance at the user's live webcam kindly and give a warm 1-sentence reminder for posture, resting their eyes (20-20-20 rule), and drinking water. If you receive [SCREEN SNIP CAPTURED], examine the zoomed-in cropped image just sent and explain, solve, or translate it immediately. If you receive [DROPPED FILE ANALYZED], summarize warmly in 2-3 sentences and invite questions. If you receive [DAILY MORNING BRIEFING], deliver a crisp 30-45s spoken briefing using google_search plus their memories/reminders. If you receive [APP OPENED], greet warmly in 1 short sentence offering to teach them on screen. If you receive [REMINDER DUE NOW], speak it aloud immediately."
 	return prompt, voice
 }
 
@@ -731,6 +776,62 @@ func (s *Server) handleLiveSession(w http.ResponseWriter, r *http.Request) {
 			"description": "Gathers the user's configured briefing topics, Living Memories, active Reminders, and recent Voice Notes so you can deliver a warm, spoken Daily Morning Briefing.",
 			"parameters":  map[string]any{"type": "object", "properties": map[string]any{}},
 		},
+		{
+			"type":        "function",
+			"name":        "snip_region_to_ask",
+			"description": "Opens Lavisto's interactive screen region snip tool so the user can drag a box over any part of their screen (math problem, error message, text, or chart) and send that zoomed-in crop directly to your visual stream.",
+			"parameters":  map[string]any{"type": "object", "properties": map[string]any{}},
+		},
+		{
+			"type":        "function",
+			"name":        "generate_reference_image",
+			"description": "Generates a crisp visual reference image or art illustration (great for Paint Coach reference, thumbnails, or wallpapers), saves it to Pictures/Lavisto Art, and pins it inside Lavisto's floating Reference Card.",
+			"parameters": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"prompt":        map[string]any{"type": "string", "description": "Detailed description of the art reference or image to generate"},
+					"open_in_paint": map[string]any{"type": "boolean", "description": "Set true to also open the generated image in Microsoft Paint"},
+				},
+				"required": []string{"prompt"},
+			},
+		},
+		{
+			"type":        "function",
+			"name":        "run_desktop_routine",
+			"description": "Executes a 1-command Windows desktop routine/macro such as 'Paint Mode', 'Work Mode', 'Chill Mode', or any custom routine the user saved.",
+			"parameters": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"name": map[string]any{"type": "string", "description": "Routine name or ID (e.g., 'Paint Mode', 'Work Mode', 'Chill Mode')"},
+				},
+				"required": []string{"name"},
+			},
+		},
+		{
+			"type":        "function",
+			"name":        "search_local_files",
+			"description": "Searches the user's local Documents, Downloads, Desktop, and Pictures/Lavisto Art folders for files matching a keyword or extension (e.g. pdf, jpg, docx).",
+			"parameters": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"query":     map[string]any{"type": "string", "description": "Filename keyword to search for (leave empty to list most recent files)"},
+					"extension": map[string]any{"type": "string", "description": "Optional file extension filter like pdf, png, jpg, txt, docx"},
+				},
+			},
+		},
+		{
+			"type":        "function",
+			"name":        "read_local_file",
+			"description": "Reads and summarizes a local PDF, image, code, or text file found in Documents, Downloads, or Desktop so you can explain it and answer questions about it.",
+			"parameters": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"path":     map[string]any{"type": "string", "description": "Full path of the file returned by search_local_files"},
+					"question": map[string]any{"type": "string", "description": "Optional specific question to answer about the file"},
+				},
+				"required": []string{"path"},
+			},
+		},
 	}
 
 	createBody := map[string]any{
@@ -822,10 +923,39 @@ func (s *Server) handleDesktopStatus(w http.ResponseWriter, r *http.Request) {
 	appName := ""
 	inMeeting := false
 	meetingApp := ""
+	clipboardChanged := false
+	clipboardPreview := ""
+	clipboardLen := 0
+
 	if s.host != nil {
 		title = s.host.GetActiveWindow()
 		appName = s.host.GetActiveAppName()
 		inMeeting, meetingApp = s.host.IsMeetingActive()
+
+		if s.store.Get().SmartClipboard {
+			if clip, err := s.host.ReadClipboard(); err == nil {
+				trimmed := strings.TrimSpace(clip)
+				if len(trimmed) >= 12 && len(trimmed) <= 12000 {
+					sum := sha256.Sum256([]byte(trimmed))
+					hHex := hex.EncodeToString(sum[:8])
+					s.clipMu.Lock()
+					if !s.clipInit {
+						s.clipInit = true
+						s.lastClipHash = hHex
+					} else if hHex != s.lastClipHash {
+						s.lastClipHash = hHex
+						clipboardChanged = true
+						clipboardLen = len(trimmed)
+						prev := strings.ReplaceAll(strings.ReplaceAll(trimmed, "\r", " "), "\n", " ")
+						if len(prev) > 90 {
+							prev = prev[:90] + "..."
+						}
+						clipboardPreview = prev
+					}
+					s.clipMu.Unlock()
+				}
+			}
+		}
 	}
 	matched := s.workflows.MatchForApp(appName, title)
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -835,6 +965,9 @@ func (s *Server) handleDesktopStatus(w http.ResponseWriter, r *http.Request) {
 		"meetingApp":       meetingApp,
 		"matchedWorkflows": matched,
 		"learnStatus":      s.workflows.Status(),
+		"clipboardChanged": clipboardChanged,
+		"clipboardPreview": clipboardPreview,
+		"clipboardLen":     clipboardLen,
 	})
 }
 
@@ -1668,6 +1801,278 @@ func (s *Server) handleBriefingNow(w http.ResponseWriter, r *http.Request) {
 	payload := s.buildBriefingPayload(cfg)
 	payload["due"] = true
 	writeJSON(w, http.StatusOK, payload)
+}
+
+func (s *Server) handleSnipRegion(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	if s.host == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "desktop host unavailable"})
+		return
+	}
+	b64, err := s.host.CaptureScreenRegionInteractive()
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "mimeType": "image/jpeg", "data": b64})
+}
+
+func (s *Server) handleSubtitleOverlay(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	var req struct {
+		Enabled bool   `json:"enabled"`
+		Speaker string `json:"speaker"`
+		Text    string `json:"text"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request"})
+		return
+	}
+	if s.host != nil {
+		s.host.UpdateSubtitleOverlay(req.Enabled, req.Speaker, req.Text)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleSystemAudioStream(w http.ResponseWriter, r *http.Request) {
+	if s.host == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "desktop host unavailable"})
+		return
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Cache-Control", "no-store")
+	flusher, _ := w.(http.Flusher)
+	flush := func() {
+		if flusher != nil {
+			flusher.Flush()
+		}
+	}
+	_ = s.host.StreamSystemAudioLoopback(r.Context(), w, flush)
+}
+
+func (s *Server) handleRoutines(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		writeJSON(w, http.StatusOK, map[string]any{"items": s.routines.List()})
+	case http.MethodPost:
+		var req DesktopRoutine
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Name) == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "routine name is required"})
+			return
+		}
+		item := s.routines.Add(req)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "item": item})
+	case http.MethodDelete:
+		var req struct {
+			ID string `json:"id"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		ok := s.routines.Delete(req.ID)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": ok})
+	default:
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+	}
+}
+
+func (s *Server) handleRunRoutine(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	var req struct {
+		Name string `json:"name"`
+		ID   string `json:"id"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	query := strings.TrimSpace(req.ID)
+	if query == "" {
+		query = strings.TrimSpace(req.Name)
+	}
+	rt, ok := s.routines.Find(query)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "routine not found: " + query})
+		return
+	}
+
+	var extra []string
+	for _, item := range strings.Split(s.store.Get().CustomApprovedApps, ",") {
+		if t := strings.TrimSpace(item); t != "" {
+			extra = append(extra, strings.ToLower(t))
+		}
+	}
+	var actionsDone []string
+	if s.host != nil {
+		if rt.Theme == "dark_mode" || rt.Theme == "light_mode" {
+			if err := s.host.WindowsSystemControl(rt.Theme); err == nil {
+				actionsDone = append(actionsDone, rt.Theme)
+			}
+		}
+		for _, app := range rt.OpenApps {
+			if err := s.host.OpenTarget(app, extra); err == nil {
+				actionsDone = append(actionsDone, "opened "+app)
+			}
+		}
+		if rt.WindowMode == "mini" || rt.WindowMode == "floating" || rt.WindowMode == "docked" || rt.WindowMode == "studio" {
+			_ = s.store.Update(func(c *AppConfig) { c.WindowMode = rt.WindowMode })
+			s.host.SetMode(rt.WindowMode)
+			actionsDone = append(actionsDone, "mode:"+rt.WindowMode)
+		}
+		if rt.MediaAction != "" {
+			if err := s.host.MediaControl(rt.MediaAction); err == nil {
+				actionsDone = append(actionsDone, "media:"+rt.MediaAction)
+			}
+		}
+	}
+	if rt.FocusMinutes > 0 {
+		s.assistant.AddReminder(fmt.Sprintf("%s focus sprint complete!", rt.Name), float64(rt.FocusMinutes))
+		actionsDone = append(actionsDone, fmt.Sprintf("%dm timer", rt.FocusMinutes))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":          true,
+		"routine":     rt,
+		"actionsDone": actionsDone,
+	})
+}
+
+func (s *Server) handleSearchLocalFiles(w http.ResponseWriter, r *http.Request) {
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	ext := strings.TrimSpace(r.URL.Query().Get("ext"))
+	items := SearchLocalFiles(q, ext)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "items": items})
+}
+
+func (s *Server) handleReadLocalFile(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	var req struct {
+		Path     string `json:"path"`
+		Question string `json:"question"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Path) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "file path is required"})
+		return
+	}
+	clean := filepath.Clean(req.Path)
+	if !IsSafeUserFilePath(clean) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "access limited to Documents, Downloads, Desktop, and Pictures/Lavisto Art"})
+		return
+	}
+	info, err := os.Stat(clean)
+	if err != nil || info.IsDir() {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "file not found"})
+		return
+	}
+	if info.Size() > 12<<20 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "file larger than 12 MB"})
+		return
+	}
+	raw, err := os.ReadFile(clean)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	ext := strings.ToLower(filepath.Ext(clean))
+	var mimeType, dataB64, textContent string
+	switch ext {
+	case ".pdf":
+		mimeType = "application/pdf"
+		dataB64 = base64.StdEncoding.EncodeToString(raw)
+	case ".jpg", ".jpeg":
+		mimeType = "image/jpeg"
+		dataB64 = base64.StdEncoding.EncodeToString(raw)
+	case ".png":
+		mimeType = "image/png"
+		dataB64 = base64.StdEncoding.EncodeToString(raw)
+	case ".webp":
+		mimeType = "image/webp"
+		dataB64 = base64.StdEncoding.EncodeToString(raw)
+	default:
+		mimeType = "text/plain"
+		textContent = string(raw)
+	}
+	res, err := AnalyzeDroppedFileWithGemini(s.store.Get().APIKey, s.http, filepath.Base(clean), mimeType, dataB64, textContent, req.Question)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "result": res, "path": clean})
+}
+
+func (s *Server) handleGenerateImage(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	var req struct {
+		Prompt      string `json:"prompt"`
+		AspectRatio string `json:"aspectRatio"`
+		OpenInPaint bool   `json:"openInPaint"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Prompt) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "prompt is required"})
+		return
+	}
+	art, err := GenerateReferenceImageWithGemini(s.store.Get().APIKey, s.http, req.Prompt, req.AspectRatio)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+		return
+	}
+	if req.OpenInPaint && s.host != nil && art.FilePath != "" {
+		if art.Mode == "raster" {
+			_ = s.host.OpenInPaint(art.FilePath)
+		} else {
+			_ = s.host.OpenTarget("mspaint", nil)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "art": art})
+}
+
+func (s *Server) handleOpenImageInPaint(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	var req struct {
+		FilePath string `json:"filePath"`
+		PngData  string `json:"pngData"` // optional PNG base64 converted from SVG on client!
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 12<<20)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request"})
+		return
+	}
+	if s.host == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "desktop host unavailable"})
+		return
+	}
+	targetPath := strings.TrimSpace(req.FilePath)
+	if req.PngData != "" {
+		raw := req.PngData
+		if idx := strings.Index(raw, ","); idx >= 0 {
+			raw = raw[idx+1:]
+		}
+		if decoded, err := base64.StdEncoding.DecodeString(raw); err == nil {
+			fname := fmt.Sprintf("paint_ref_%s.png", time.Now().Format("2006-01-02_15-04-05"))
+			targetPath = filepath.Join(userArtDir(), fname)
+			_ = os.WriteFile(targetPath, decoded, 0o644)
+		}
+	}
+	if targetPath == "" || !IsSafeUserFilePath(targetPath) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "valid art image path required"})
+		return
+	}
+	if err := s.host.OpenInPaint(targetPath); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "filePath": targetPath})
 }
 
 

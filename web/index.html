@@ -106,9 +106,24 @@
           <button id="badge-dropped-file" class="mini-badge badge-violet clickable-badge hidden" type="button" title="Click to clear attached file context"></button>
           <span id="badge-known-app" class="mini-badge badge-green hidden"></span>
           <span id="badge-screen-watch" class="mini-badge badge-amber hidden">WATCHING SCREEN</span>
+          <span id="badge-sys-audio" class="mini-badge badge-blue hidden">HEARING PC AUDIO</span>
+          <span id="badge-subtitles" class="mini-badge badge-violet hidden">SUBTITLES ON</span>
           <span id="badge-meeting-mute" class="mini-badge badge-violet hidden">MEETING AUTO-MUTE</span>
           <span id="badge-ptt" class="mini-badge badge-blue hidden">HOLD SPACE TO TALK</span>
           <span id="badge-reminder" class="mini-badge badge-green hidden"></span>
+        </div>
+
+        <!-- Floating AI Reference Art Card (for Paint Coach & Wallpapers) -->
+        <div id="ref-image-card" class="ref-image-card hidden">
+          <div class="ref-image-head">
+            <span id="ref-image-title" class="ref-image-title">Art Reference</span>
+            <button id="btn-ref-close" type="button" class="ref-close-btn" title="Close reference">&times;</button>
+          </div>
+          <img id="ref-image-img" alt="Generated Art Reference" />
+          <div class="ref-image-actions">
+            <button id="btn-ref-paint" type="button" class="chip-btn">Open in Paint</button>
+            <button id="btn-ref-trace" type="button" class="chip-btn">Trace on Canvas</button>
+          </div>
         </div>
 
         <!-- Live User Webcam PiP Mirror -->
@@ -119,6 +134,20 @@
             <span>Cam Off</span>
           </div>
           <span class="pip-badge hidden" id="pip-badge">SEEING YOU</span>
+        </div>
+
+        <!-- Smart Clipboard Quick Action Bar -->
+        <div id="clipboard-pill-bar" class="clipboard-pill-bar hidden">
+          <div class="clip-top">
+            <span id="clip-preview-text" class="clip-preview">Copied text</span>
+            <button id="btn-clip-close" type="button" class="ref-close-btn">&times;</button>
+          </div>
+          <div class="clip-actions">
+            <button type="button" class="chip-btn clip-act-btn" data-clip-act="translate">Translate</button>
+            <button type="button" class="chip-btn clip-act-btn" data-clip-act="summarize">Summarize</button>
+            <button type="button" class="chip-btn clip-act-btn" data-clip-act="reply">Draft Reply</button>
+            <button type="button" class="chip-btn clip-act-btn" data-clip-act="explain">Explain</button>
+          </div>
         </div>
 
         <!-- Desktop Tool Toast -->
@@ -144,8 +173,8 @@
       <div class="control-dock">
         <div class="dock-buttons">
           <button id="btn-mic" class="dock-btn" type="button" title="Mute / Unmute Mic (Ctrl+Shift+Space)">
-            <svg class="ico-on" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
-            <svg class="ico-off hidden" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="1" y1="1" x2="23" y2="23"/><path d="M9 9v3a3 3 0 0 0 5.12 2.12M15 9.34V4a3 3 0 0 0-5.94-.6"/><path d="M17 16.95A7 7 0 0 1 5 12v-2m14 0v2a7 7 0 0 1-.11 1.23"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
+            <svg class="ico-on" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
+            <svg class="ico-off hidden" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="1" y1="1" x2="23" y2="23"/><path d="M9 9v3a3 3 0 0 0 5.12 2.12M15 9.34V4a3 3 0 0 0-5.94-.6"/><path d="M17 16.95A7 7 0 0 1 5 12v-2m14 0v2a7 7 0 0 1-.11 1.23"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
           </button>
 
           <button id="btn-live" class="live-btn" type="button">
@@ -154,16 +183,24 @@
           </button>
 
           <button id="btn-cam" class="dock-btn" type="button" title="Toggle Live Camera Vision">
-            <svg class="ico-on" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/></svg>
-            <svg class="ico-off hidden" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 16v1a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h2m5.66 0H14a2 2 0 0 1 2 2v3.34l1 1L23 7v10"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
+            <svg class="ico-on" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/></svg>
+            <svg class="ico-off hidden" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 16v1a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h2m5.66 0H14a2 2 0 0 1 2 2v3.34l1 1L23 7v10"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
           </button>
 
           <button id="btn-screen" class="dock-btn" type="button" title="Toggle Continuous Screen Watch (streams your desktop live)">
-            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+          </button>
+
+          <button id="btn-snip" class="dock-btn" type="button" title="Snip-to-Ask: drag a box over anything on screen (Ctrl+Shift+S)">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><line x1="20" y1="4" x2="8.12" y2="15.88"/><line x1="14.47" y1="14.48" x2="20" y2="20"/><line x1="8.12" y1="8.12" x2="12" y2="12"/></svg>
+          </button>
+
+          <button id="btn-sys-audio" class="dock-btn" type="button" title="Hear PC Speakers (YouTube, Lectures &amp; Calls via WASAPI)">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
           </button>
 
           <button id="btn-learn" class="dock-btn" type="button" title="Follow My Steps &amp; Learn Any App">
-            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v3"/><path d="M12 19v3"/><path d="m4.93 4.93 2.12 2.12"/><path d="m16.95 16.95 2.12 2.12"/><path d="M2 12h3"/><path d="M19 12h3"/><path d="m4.93 19.07 2.12-2.12"/><path d="m16.95 7.05 2.12-2.12"/></svg>
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v3"/><path d="M12 19v3"/><path d="m4.93 4.93 2.12 2.12"/><path d="m16.95 16.95 2.12 2.12"/><path d="M2 12h3"/><path d="M19 12h3"/><path d="m4.93 19.07 2.12-2.12"/><path d="m16.95 7.05 2.12-2.12"/></svg>
           </button>
         </div>
 
@@ -315,6 +352,33 @@
           </div>
 
           <div class="studio-section">
+            <h3>1-Command Desktop Routines</h3>
+            <div class="item-list" id="routine-list"></div>
+            <form id="routine-form" class="input-row" style="margin-top:6px;">
+              <input id="routine-name" type="text" placeholder="Routine name (e.g. Study Mode)" />
+              <input id="routine-apps" type="text" placeholder="Apps (e.g. notepad, chrome)" />
+              <button class="btn-ghost" type="submit">Add</button>
+            </form>
+          </div>
+
+          <div class="studio-section">
+            <h3>AI Art Reference Generator (for Paint)</h3>
+            <form id="art-form" class="input-row">
+              <input id="art-prompt-input" type="text" placeholder="e.g., Simple sunset over mountains to paint..." />
+              <button id="btn-art-generate" class="btn-primary" type="submit" style="height:32px;padding:0 11px;font-size:11.5px;">Create</button>
+            </form>
+          </div>
+
+          <div class="studio-section">
+            <h3>Local File Finder (Docs, Downloads, Desktop)</h3>
+            <form id="file-search-form" class="input-row">
+              <input id="file-search-input" type="text" placeholder="Search PDF, invoice, screenshot..." />
+              <button class="btn-ghost" type="submit">Find</button>
+            </form>
+            <div class="item-list" id="file-search-list"></div>
+          </div>
+
+          <div class="studio-section">
             <div class="section-head">
               <h3>Living Memory</h3>
               <span class="tiny muted" id="memory-count">0 saved</span>
@@ -411,7 +475,57 @@
           </div>
 
           <div class="studio-section">
-            <h3>Smart Automation</h3>
+            <h3>Live Subtitles, Translation &amp; PC Audio</h3>
+            <label class="toggle-row">
+              <span>
+                <strong>Floating Desktop Subtitle Bar</strong>
+                <small>Click-through live captions pinned at the bottom of your screen</small>
+              </span>
+              <input type="checkbox" id="toggle-subtitles" />
+            </label>
+            <div>
+              <label class="field-label" for="select-translate-lang">Live Translation Mode (Optional)</label>
+              <select id="select-translate-lang">
+                <option value="">Off — Normal Conversation &amp; Captions</option>
+                <option value="English">Translate Everything → English</option>
+                <option value="Persian (Farsi)">Translate Everything → Persian · فارسی</option>
+                <option value="Spanish">Translate Everything → Spanish</option>
+                <option value="French">Translate Everything → French</option>
+                <option value="German">Translate Everything → German</option>
+                <option value="Arabic">Translate Everything → Arabic · العربية</option>
+                <option value="Turkish">Translate Everything → Turkish</option>
+                <option value="Japanese">Translate Everything → Japanese</option>
+              </select>
+            </div>
+            <label class="toggle-row">
+              <span>
+                <strong>Hear PC Speaker Audio (WASAPI)</strong>
+                <small>Let Lavisto hear YouTube, lectures &amp; calls alongside your mic</small>
+              </span>
+              <input type="checkbox" id="toggle-sys-audio" />
+            </label>
+          </div>
+
+          <div class="studio-section">
+            <h3>Smart Automation &amp; Wellness</h3>
+            <label class="toggle-row">
+              <span>
+                <strong>Smart Clipboard Action Pills</strong>
+                <small>Shows Translate / Summarize / Reply pills when you copy text</small>
+              </span>
+              <input type="checkbox" id="toggle-smart-clipboard" checked />
+            </label>
+            <label class="toggle-row">
+              <span>
+                <strong>Webcam Posture &amp; 20-20-20 Eye Coach</strong>
+                <small>Gentle breaks for posture, water &amp; eye rest using your webcam</small>
+              </span>
+              <input type="checkbox" id="toggle-wellness" />
+            </label>
+            <div class="chip-row">
+              <button id="btn-wellness-now" class="chip-btn" type="button">Check My Posture Now</button>
+              <button id="btn-snip-studio" class="chip-btn" type="button">Snip-to-Ask (Ctrl+Shift+S)</button>
+            </div>
             <label class="toggle-row">
               <span>
                 <strong>Auto-Mute in Meetings</strong>
@@ -434,7 +548,7 @@
               <input type="checkbox" id="toggle-autostart" />
             </label>
             <div class="hotkey-hint">
-              Shortcuts: <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>L</kbd> Show/Hide · <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Space</kbd> Mic
+              Shortcuts: <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>L</kbd> Show · <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Space</kbd> Mic · <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd> Snip
             </div>
           </div>
 
@@ -467,7 +581,7 @@
               <button id="btn-change-key" class="btn-ghost" type="button">Change Key</button>
             </div>
             <div class="key-status-row">
-              <span id="version-text" class="muted">Lavisto Desktop Agent v2.5.3</span>
+              <span id="version-text" class="muted">Lavisto Desktop Agent v2.6.0</span>
               <button id="btn-check-update" class="btn-ghost" type="button">Check Updates</button>
             </div>
           </div>

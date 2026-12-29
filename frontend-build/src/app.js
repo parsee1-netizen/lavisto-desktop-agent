@@ -22,10 +22,23 @@ const els = {
   badgeDroppedFile: document.getElementById("badge-dropped-file"),
   badgeKnownApp: document.getElementById("badge-known-app"),
   badgeScreenWatch: document.getElementById("badge-screen-watch"),
+  badgeSysAudio: document.getElementById("badge-sys-audio"),
+  badgeSubtitles: document.getElementById("badge-subtitles"),
   badgeMeetingMute: document.getElementById("badge-meeting-mute"),
   badgePtt: document.getElementById("badge-ptt"),
   badgeReminder: document.getElementById("badge-reminder"),
   dropOverlay: document.getElementById("drop-overlay"),
+
+  // Floating AI Art Reference Card & Smart Clipboard Bar
+  refImageCard: document.getElementById("ref-image-card"),
+  refImageTitle: document.getElementById("ref-image-title"),
+  btnRefClose: document.getElementById("btn-ref-close"),
+  refImageImg: document.getElementById("ref-image-img"),
+  btnRefPaint: document.getElementById("btn-ref-paint"),
+  btnRefTrace: document.getElementById("btn-ref-trace"),
+  clipboardPillBar: document.getElementById("clipboard-pill-bar"),
+  clipPreviewText: document.getElementById("clip-preview-text"),
+  btnClipClose: document.getElementById("btn-clip-close"),
 
   dragHandle: document.getElementById("drag-handle"),
   btnPin: document.getElementById("btn-pin"),
@@ -45,6 +58,8 @@ const els = {
   btnMic: document.getElementById("btn-mic"),
   btnCam: document.getElementById("btn-cam"),
   btnScreen: document.getElementById("btn-screen"),
+  btnSnip: document.getElementById("btn-snip"),
+  btnSysAudio: document.getElementById("btn-sys-audio"),
   btnLearn: document.getElementById("btn-learn"),
 
   chatForm: document.getElementById("chat-form"),
@@ -62,7 +77,7 @@ const els = {
   inputWakeword: document.getElementById("input-wakeword"),
   customPrompt: document.getElementById("custom-prompt"),
 
-  // Studio Tab 2: Learned Skills, Briefing, Memory, Reminders & Notes
+  // Studio Tab 2: Learned Skills, Briefing, Routines, Art, Files, Memory, Reminders & Notes
   learnStepCounter: document.getElementById("learn-step-counter"),
   learnGoalInput: document.getElementById("learn-goal-input"),
   btnLearnStudio: document.getElementById("btn-learn-studio"),
@@ -73,6 +88,16 @@ const els = {
   inputBriefingTime: document.getElementById("input-briefing-time"),
   inputBriefingTopics: document.getElementById("input-briefing-topics"),
   btnBriefingNow: document.getElementById("btn-briefing-now"),
+  routineList: document.getElementById("routine-list"),
+  routineForm: document.getElementById("routine-form"),
+  routineName: document.getElementById("routine-name"),
+  routineApps: document.getElementById("routine-apps"),
+  artForm: document.getElementById("art-form"),
+  artPromptInput: document.getElementById("art-prompt-input"),
+  btnArtGenerate: document.getElementById("btn-art-generate"),
+  fileSearchForm: document.getElementById("file-search-form"),
+  fileSearchInput: document.getElementById("file-search-input"),
+  fileSearchList: document.getElementById("file-search-list"),
   memoryCount: document.getElementById("memory-count"),
   memoryForm: document.getElementById("memory-form"),
   memoryInput: document.getElementById("memory-input"),
@@ -90,7 +115,7 @@ const els = {
   btnSaveTranscript: document.getElementById("btn-save-transcript"),
   btnClearTranscript: document.getElementById("btn-clear-transcript"),
 
-  // Studio Tab 4: Desktop, Copilot Takeover, Devices & Updates
+  // Studio Tab 4: Desktop, Copilot Takeover, Subtitles, Audio, Wellness, Devices & Updates
   toggleCopilotTakeover: document.getElementById("toggle-copilot-takeover"),
   copilotStatusPill: document.getElementById("copilot-status-pill"),
   btnDockCopilot: document.getElementById("btn-dock-copilot"),
@@ -99,6 +124,13 @@ const els = {
   toggleFrameless: document.getElementById("toggle-frameless"),
   sliderOpacity: document.getElementById("slider-opacity"),
   opacityVal: document.getElementById("opacity-val"),
+  toggleSubtitles: document.getElementById("toggle-subtitles"),
+  selectTranslateLang: document.getElementById("select-translate-lang"),
+  toggleSysAudio: document.getElementById("toggle-sys-audio"),
+  toggleSmartClipboard: document.getElementById("toggle-smart-clipboard"),
+  toggleWellness: document.getElementById("toggle-wellness"),
+  btnWellnessNow: document.getElementById("btn-wellness-now"),
+  btnSnipStudio: document.getElementById("btn-snip-studio"),
   toggleAutoMute: document.getElementById("toggle-automute"),
   toggleAutoConnect: document.getElementById("toggle-autoconnect"),
   toggleAutoStart: document.getElementById("toggle-autostart"),
@@ -123,7 +155,7 @@ const els = {
 
 const state = {
   config: null,
-  version: "2.0.0",
+  version: "2.6.0",
   advisors: [],
   hasApiKey: false,
   maskedKey: "",
@@ -132,6 +164,10 @@ const state = {
   micEnabled: true,
   camEnabled: true,
   screenWatch: false,
+  sysAudioEnabled: false,
+  sysAudioAbort: null,
+  mixDest: null,
+  mixNextPlayTime: 0,
   learningActive: false,
   learningSaving: false,
   meetingMuted: false,
@@ -144,6 +180,8 @@ const state = {
   authToken: null,
   shouldStayLive: false,
   latestDownloadUrl: "",
+  droppedFile: null,
+  currentArt: null,
 
   // Real-photo avatar animation state
   avatarImg: new Image(),
@@ -167,12 +205,16 @@ const state = {
   // Captions & full transcript
   captions: new Map(),
   transcript: [], // { id, source, text, time }
+  lastSubtitleSent: "",
+  lastSubtitleAt: 0,
 
   // Timers
   screenWatchTimer: null,
   desktopPollTimer: null,
   reminderPollTimer: null,
   reconnectTimer: null,
+  clipHideTimer: null,
+  wellnessTimer: null,
   reconnectAttempt: 0,
   coachedApps: new Set(),
   activeCoachApp: null, // { key, label, isPaint }
@@ -234,7 +276,7 @@ function computeEffectiveMicOn() {
 function applyEffectiveMicState() {
   const active = computeEffectiveMicOn();
   if (state.transport) {
-    try { state.transport.setAudioEnabled(active); } catch {}
+    try { state.transport.setAudioEnabled(active || state.sysAudioEnabled); } catch {}
   }
   if (state.mediaStream) {
     for (const t of state.mediaStream.getAudioTracks()) {
@@ -256,6 +298,9 @@ function updateMediaButtons() {
 
   els.btnScreen.classList.toggle("active-glow", state.screenWatch);
   els.badgeScreenWatch.classList.toggle("hidden", !state.screenWatch);
+  els.btnSysAudio?.classList.toggle("active-glow", state.sysAudioEnabled);
+  els.badgeSysAudio?.classList.toggle("hidden", !state.sysAudioEnabled);
+  els.badgeSubtitles?.classList.toggle("hidden", !state.config?.subtitleOverlay);
   els.badgeMeetingMute.classList.toggle("hidden", !state.meetingMuted);
   if (state.meetingMuted) {
     els.badgeMeetingMute.textContent = `MUTED · ${state.meetingApp || "MEETING"}`;
@@ -412,6 +457,22 @@ function renderTranscript() {
   els.transcriptList.scrollTop = els.transcriptList.scrollHeight;
 }
 
+function pushSubtitleOverlay(speaker, text, force = false) {
+  if (!state.config?.subtitleOverlay) return;
+  const clean = String(text || "").trim();
+  const payloadKey = `${speaker}|${clean}`;
+  const now = Date.now();
+  if (!force && (payloadKey === state.lastSubtitleSent || now - state.lastSubtitleAt < 180)) {
+    return;
+  }
+  state.lastSubtitleSent = payloadKey;
+  state.lastSubtitleAt = now;
+  api("/api/desktop/subtitle", {
+    method: "POST",
+    body: JSON.stringify({ enabled: true, speaker, text: clean }),
+  }).catch(() => {});
+}
+
 function renderCaptions() {
   const items = Array.from(state.captions.values())
     .filter((c) => c.text && c.text.trim())
@@ -434,6 +495,12 @@ function renderCaptions() {
     div.className = `caption-line ${item.source === "user" ? "caption-user" : "caption-model"}`;
     div.textContent = item.text.trim();
     els.captionsStack.appendChild(div);
+  }
+
+  if (state.config?.subtitleOverlay && items.length > 0) {
+    const latest = items[items.length - 1];
+    const speaker = latest.source === "user" ? "You" : resolveCurrentAdvisor().name;
+    pushSubtitleOverlay(speaker, latest.text.trim(), false);
   }
 }
 
@@ -811,6 +878,97 @@ function attachAudioAnalyser(stream, which) {
 }
 
 // =========================================================================
+// Windows WASAPI System Audio Loopback Mixer (Hear YouTube, Lectures & Calls)
+// =========================================================================
+function stopSystemAudioLoop() {
+  if (state.sysAudioAbort) {
+    try { state.sysAudioAbort.abort(); } catch {}
+    state.sysAudioAbort = null;
+  }
+  state.mixNextPlayTime = 0;
+}
+
+function startSystemAudioLoop() {
+  stopSystemAudioLoop();
+  if (!state.sysAudioEnabled || !state.audioCtx || !state.mixDest) return;
+
+  const ctrl = new AbortController();
+  state.sysAudioAbort = ctrl;
+  const ctxAudio = state.audioCtx;
+  const gainNode = ctxAudio.createGain();
+  gainNode.gain.value = 0.85;
+  gainNode.connect(state.mixDest);
+
+  (async () => {
+    try {
+      const res = await fetch("/api/desktop/system-audio", { signal: ctrl.signal });
+      if (!res.ok || !res.body) return;
+      const reader = res.body.getReader();
+      let leftover = null;
+
+      while (!ctrl.signal.aborted) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        if (!value || value.byteLength === 0) continue;
+
+        let bytes = value;
+        if (leftover) {
+          const merged = new Uint8Array(leftover.byteLength + value.byteLength);
+          merged.set(leftover, 0);
+          merged.set(value, leftover.byteLength);
+          bytes = merged;
+          leftover = null;
+        }
+        if (bytes.byteLength % 2 !== 0) {
+          leftover = bytes.slice(bytes.byteLength - 1);
+          bytes = bytes.subarray(0, bytes.byteLength - 1);
+        }
+        const sampleCount = bytes.byteLength / 2;
+        if (sampleCount <= 0) continue;
+
+        const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+        const audioBuf = ctxAudio.createBuffer(1, sampleCount, 16000);
+        const chan = audioBuf.getChannelData(0);
+        for (let i = 0; i < sampleCount; i++) {
+          chan[i] = view.getInt16(i * 2, true) / 32768;
+        }
+
+        const now = ctxAudio.currentTime;
+        if (state.mixNextPlayTime < now + 0.015 || state.mixNextPlayTime > now + 0.4) {
+          state.mixNextPlayTime = now + 0.04;
+        }
+        const src = ctxAudio.createBufferSource();
+        src.buffer = audioBuf;
+        src.connect(gainNode);
+        src.start(state.mixNextPlayTime);
+        state.mixNextPlayTime += audioBuf.duration;
+      }
+    } catch {}
+  })();
+}
+
+function buildOutboundMediaStream(rawStream) {
+  stopSystemAudioLoop();
+  if (!state.sysAudioEnabled) return rawStream;
+  try {
+    if (!state.audioCtx) {
+      state.audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    }
+    if (state.audioCtx.state === "suspended") state.audioCtx.resume().catch(() => {});
+    const dest = state.audioCtx.createMediaStreamDestination();
+    state.mixDest = dest;
+    if (rawStream.getAudioTracks().length > 0) {
+      const micSrc = state.audioCtx.createMediaStreamSource(new MediaStream(rawStream.getAudioTracks()));
+      micSrc.connect(dest);
+    }
+    startSystemAudioLoop();
+    return new MediaStream([...dest.stream.getAudioTracks(), ...rawStream.getVideoTracks()]);
+  } catch {
+    return rawStream;
+  }
+}
+
+// =========================================================================
 // Continuous Screen Watch Loop
 // =========================================================================
 function syncScreenWatchLoop() {
@@ -1169,6 +1327,342 @@ async function triggerAppCoach(coachOverride) {
   showToolToast(`${coach.label} Coach active — watching your screen!`);
 }
 
+// =========================================================================
+// v2.6.0 Superpowers: Snip-to-Ask, Art Reference Card, Routines, Local Files,
+// Smart Clipboard Action Pills & Webcam Posture / 20-20-20 Wellness Coach
+// =========================================================================
+async function triggerSnipToAsk(fromTool = false) {
+  showToolToast("Drag a box anywhere on screen (ESC to cancel)...");
+  try {
+    const res = await api("/api/desktop/snip-region", { method: "POST" });
+    if (!res.data) throw new Error("No region captured");
+    if (!state.isLive || !state.session) {
+      await startLiveSession();
+    }
+    if (state.session) {
+      await state.session.send({
+        event_type: "input.video.append",
+        data: res.data,
+        mime_type: "image/jpeg",
+      });
+      if (!fromTool) {
+        await state.session.send({
+          event_type: "input",
+          content: [{
+            type: "text",
+            text: "[SCREEN SNIP CAPTURED]: I just dragged a box around this specific part of my screen! Look closely at the zoomed-in crop you just received and explain, answer, solve, or translate what's inside clearly and concisely.",
+          }],
+          mode: "immediate",
+        });
+      }
+      showToolToast("Snip sent to Lavisto!");
+    }
+    return { ok: true, note: "Cropped screen region sent to your visual stream." };
+  } catch (err) {
+    const msg = err.message || "";
+    if (msg.toLowerCase().includes("cancel") || msg.toLowerCase().includes("small")) {
+      showToolToast("Snip cancelled");
+    } else {
+      showError(msg);
+    }
+    return { ok: false, error: msg };
+  }
+}
+window.__lavistoGlobalSnipHotkey = () => {
+  triggerSnipToAsk(false);
+};
+
+function rasterizeImageToDataUrl(srcDataUrl, mime = "image/png", size = 1024) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      const c = document.createElement("canvas");
+      c.width = size;
+      c.height = size;
+      const g = c.getContext("2d");
+      g.fillStyle = "#ffffff";
+      g.fillRect(0, 0, size, size);
+      const scale = Math.min(size / Math.max(1, img.width), size / Math.max(1, img.height));
+      const dw = img.width * scale;
+      const dh = img.height * scale;
+      g.drawImage(img, (size - dw) * 0.5, (size - dh) * 0.5, dw, dh);
+      resolve(c.toDataURL(mime, 0.9));
+    };
+    img.onerror = () => reject(new Error("Could not render generated artwork"));
+    img.src = srcDataUrl;
+  });
+}
+
+function showArtReference(art) {
+  if (!art || !els.refImageCard) return;
+  state.currentArt = art;
+  const title = (art.prompt || "Art Reference").trim();
+  if (els.refImageTitle) {
+    els.refImageTitle.textContent = title.length > 26 ? title.slice(0, 24) + "…" : title;
+  }
+  if (els.refImageImg) {
+    els.refImageImg.src = art.dataUrl || "";
+  }
+  els.refImageCard.classList.remove("hidden");
+}
+
+async function openCurrentArtInPaint(artOverride) {
+  const art = artOverride || state.currentArt;
+  if (!art) return;
+  showToolToast("Opening reference artwork in Microsoft Paint...");
+  try {
+    if (art.mode === "vector_svg" && art.dataUrl) {
+      const pngData = await rasterizeImageToDataUrl(art.dataUrl, "image/png", 1024);
+      await api("/api/image/open-paint", { method: "POST", body: JSON.stringify({ pngData }) });
+    } else {
+      await api("/api/image/open-paint", { method: "POST", body: JSON.stringify({ filePath: art.filePath }) });
+    }
+    showToolToast("Opened in Microsoft Paint!");
+  } catch (err) {
+    showError(err.message);
+  }
+}
+
+async function generateArtReference(prompt, openInPaint = false) {
+  const p = String(prompt || "").trim();
+  if (!p) return null;
+  if (els.btnArtGenerate) {
+    els.btnArtGenerate.disabled = true;
+    els.btnArtGenerate.textContent = "Creating...";
+  }
+  showToolToast(`Creating reference art: "${p.slice(0, 36)}"...`);
+  try {
+    const res = await api("/api/image/generate", {
+      method: "POST",
+      body: JSON.stringify({ prompt: p, openInPaint: openInPaint }),
+    });
+    const art = res.art;
+    showArtReference(art);
+    if (openInPaint && art?.mode === "vector_svg") {
+      openCurrentArtInPaint(art).catch(() => {});
+    }
+    // Also share visual reference with Live session so Lavisto can coach from it!
+    if (state.isLive && state.session && art?.dataUrl) {
+      try {
+        const jpegUrl = await rasterizeImageToDataUrl(art.dataUrl, "image/jpeg", 768);
+        const b64 = jpegUrl.slice(jpegUrl.indexOf(",") + 1);
+        await state.session.send({ event_type: "input.video.append", data: b64, mime_type: "image/jpeg" });
+      } catch {}
+    }
+    showToolToast(`Reference saved to Pictures/Lavisto Art!`);
+    return art;
+  } catch (err) {
+    showError(err.message);
+    return null;
+  } finally {
+    if (els.btnArtGenerate) {
+      els.btnArtGenerate.disabled = false;
+      els.btnArtGenerate.textContent = "Create";
+    }
+  }
+}
+
+async function loadRoutinesUI() {
+  if (!els.routineList) return;
+  try {
+    const data = await api("/api/routines");
+    const items = data.items || [];
+    els.routineList.innerHTML = "";
+    if (!items.length) {
+      els.routineList.innerHTML = `<div class="empty-state">No desktop routines yet.</div>`;
+      return;
+    }
+    for (const rt of items) {
+      const card = document.createElement("div");
+      card.className = "list-card";
+      card.innerHTML = `
+        <div class="list-card-body">
+          <div class="list-card-title"></div>
+          <div class="list-card-sub"></div>
+          <div class="chip-row" style="margin-top:5px;">
+            <button class="chip-btn btn-rt-run" type="button">Run Now</button>
+          </div>
+        </div>
+        ${rt.builtin ? "" : `<button class="del-btn" type="button" title="Delete routine">&times;</button>`}
+      `;
+      card.querySelector(".list-card-title").textContent = rt.name;
+      card.querySelector(".list-card-sub").textContent = rt.description || "1-command desktop macro";
+      card.querySelector(".btn-rt-run").addEventListener("click", () => {
+        runRoutineByQuery(rt.id || rt.name, false).catch((err) => showError(err.message));
+      });
+      const del = card.querySelector(".del-btn");
+      if (del) {
+        del.addEventListener("click", async () => {
+          await api("/api/routines", { method: "DELETE", body: JSON.stringify({ id: rt.id }) }).catch(() => {});
+          loadRoutinesUI();
+        });
+      }
+      els.routineList.appendChild(card);
+    }
+  } catch {}
+}
+
+async function runRoutineByQuery(query, fromTool = false) {
+  const res = await api("/api/routines/run", { method: "POST", body: JSON.stringify({ name: query }) });
+  const rt = res.routine || {};
+  if (rt.windowMode) syncModeUI(rt.windowMode);
+  if (rt.screenWatch && !state.screenWatch) {
+    state.screenWatch = true;
+    syncScreenWatchLoop();
+  }
+  if (rt.focusMinutes > 0) loadRemindersUI();
+  showToolToast(`Ran ${rt.name || query}!`);
+  if (!fromTool && rt.promptCue) {
+    if (!state.isLive || !state.session) await startLiveSession();
+    if (state.session) {
+      await state.session.send({
+        event_type: "input",
+        content: [{ type: "text", text: `[ROUTINE ACTIVATED: ${rt.name}]: ${rt.promptCue}` }],
+        mode: "immediate",
+      }).catch(() => {});
+    }
+  }
+  return res;
+}
+
+async function readLocalFileIntoLive(path, displayName, question = "", fromTool = false) {
+  showToolToast(`Reading ${displayName || path} with Gemini...`);
+  const res = await api("/api/files/read", {
+    method: "POST",
+    body: JSON.stringify({ path, question }),
+  });
+  const info = res.result || {};
+  state.droppedFile = info;
+  const shortName = (displayName || info.filename || "file");
+  if (els.badgeDroppedFile) {
+    els.badgeDroppedFile.textContent = `FILE · ${shortName.length > 20 ? shortName.slice(0, 18) + "…" : shortName} ×`;
+    els.badgeDroppedFile.classList.remove("hidden");
+  }
+  if (!fromTool) {
+    if (!state.isLive || !state.session) await startLiveSession();
+    if (state.session) {
+      const kp = (info.keyPoints || []).map((k, i) => `${i + 1}. ${k}`).join(" | ");
+      const cue = `[LOCAL FILE READ: "${shortName}"]: Summary: ${info.summary || ""}. Key Points: ${kp}. Details: ${info.context || ""}. Summarize this file warmly in 2-3 short spoken sentences and offer to answer questions about it.`;
+      await state.session.send({
+        event_type: "input",
+        content: [{ type: "text", text: cue }],
+        mode: "immediate",
+      });
+    }
+  }
+  showToolToast(`Loaded ${shortName}!`);
+  return res;
+}
+
+async function searchLocalFilesUI(query = "") {
+  if (!els.fileSearchList) return;
+  try {
+    const qParam = query ? `?q=${encodeURIComponent(query)}` : "";
+    const data = await api(`/api/files/search${qParam}`);
+    const items = data.items || [];
+    els.fileSearchList.innerHTML = "";
+    if (!items.length) {
+      els.fileSearchList.innerHTML = `<div class="empty-state">No matching files found in Documents, Downloads, or Desktop.</div>`;
+      return;
+    }
+    for (const f of items.slice(0, 8)) {
+      const card = document.createElement("div");
+      card.className = "list-card";
+      card.innerHTML = `
+        <div class="list-card-body">
+          <div class="list-card-title"></div>
+          <div class="list-card-sub"></div>
+          <div class="chip-row" style="margin-top:5px;">
+            <button class="chip-btn btn-file-ask" type="button">Ask Lavisto</button>
+            <button class="chip-btn btn-file-open" type="button">Open</button>
+          </div>
+        </div>
+      `;
+      card.querySelector(".list-card-title").textContent = f.name;
+      card.querySelector(".list-card-sub").textContent = `${f.folder} · ${f.sizeKB} KB · ${f.modifiedAt}`;
+      card.querySelector(".btn-file-ask").addEventListener("click", () => {
+        readLocalFileIntoLive(f.path, f.name, "", false).catch((err) => showError(err.message));
+      });
+      card.querySelector(".btn-file-open").addEventListener("click", () => {
+        api("/api/desktop/open", { method: "POST", body: JSON.stringify({ target: f.path }) }).catch((err) => showError(err.message));
+      });
+      els.fileSearchList.appendChild(card);
+    }
+  } catch (err) {
+    showError(err.message);
+  }
+}
+
+function showSmartClipboardBar(preview) {
+  if (!els.clipboardPillBar || !preview) return;
+  if (els.clipPreviewText) {
+    els.clipPreviewText.textContent = `Copied: "${preview}"`;
+  }
+  els.clipboardPillBar.classList.remove("hidden");
+  clearTimeout(state.clipHideTimer);
+  state.clipHideTimer = setTimeout(() => {
+    els.clipboardPillBar?.classList.add("hidden");
+  }, 18000);
+}
+
+async function handleClipboardAction(action) {
+  els.clipboardPillBar?.classList.add("hidden");
+  clearTimeout(state.clipHideTimer);
+  try {
+    const clip = await api("/api/desktop/clipboard");
+    const text = (clip.text || "").trim();
+    if (!text) {
+      showToolToast("Clipboard is empty");
+      return;
+    }
+    if (!state.isLive || !state.session) await startLiveSession();
+    if (!state.session) return;
+
+    const targetLang = state.config?.translateTargetLang || "my preferred language";
+    const prompts = {
+      translate: `[SMART CLIPBOARD — TRANSLATE]: Translate the text I just copied into ${targetLang} clearly and naturally, and offer to copy the translation back to my clipboard:\n\n${text.slice(0, 3500)}`,
+      summarize: `[SMART CLIPBOARD — SUMMARIZE]: Give me a crisp 2-3 sentence spoken summary of the text I just copied:\n\n${text.slice(0, 3500)}`,
+      reply: `[SMART CLIPBOARD — DRAFT REPLY]: Draft a polite, natural, ready-to-send reply to the message I just copied, read it aloud briefly, and copy the reply to my clipboard using copy_to_clipboard:\n\n${text.slice(0, 3500)}`,
+      explain: `[SMART CLIPBOARD — EXPLAIN]: Explain the text or code I just copied in simple, clear terms:\n\n${text.slice(0, 3500)}`,
+    };
+    showToolToast(`Clipboard: ${action}...`);
+    await state.session.send({
+      event_type: "input",
+      content: [{ type: "text", text: prompts[action] || prompts.explain }],
+      mode: "immediate",
+    });
+  } catch (err) {
+    showError(err.message);
+  }
+}
+
+async function triggerWellnessCheck(manual = false) {
+  if (!manual && (!state.isLive || !state.session || state.meetingMuted)) return;
+  if (manual && (!state.isLive || !state.session)) {
+    await startLiveSession();
+  }
+  if (!state.session) return;
+  showToolToast("Checking posture & 20-20-20 eye rest...");
+  await state.session.send({
+    event_type: "input",
+    content: [{
+      type: "text",
+      text: "[WELLNESS & POSTURE CHECK]: Look at me gently through the live webcam right now! In 1-2 warm, caring sentences, give me a quick posture check (shoulders/neck/head position), invite me to take a sip of water, and remind me of the 20-20-20 eye-strain rule (look 20 feet away for 20 seconds).",
+    }],
+    mode: manual ? "immediate" : "queue",
+  }).catch(() => {});
+}
+
+function syncWellnessTimer() {
+  clearInterval(state.wellnessTimer);
+  state.wellnessTimer = null;
+  if (!state.config?.wellnessCoach) return;
+  const mins = Math.max(5, Number(state.config.wellnessIntervalMin || 20));
+  state.wellnessTimer = setInterval(() => {
+    triggerWellnessCheck(false);
+  }, mins * 60000);
+}
+
 async function pollDesktopStatus() {
   try {
     const st = await api("/api/desktop/status");
@@ -1176,6 +1670,11 @@ async function pollDesktopStatus() {
     // 1. Update Follow-Me Learning & Replay status badges live
     if (st.learnStatus) {
       updateLearnUI(st.learnStatus);
+    }
+
+    // 1b. Smart Clipboard Action Pills
+    if (st.clipboardChanged && st.clipboardPreview && state.config?.smartClipboard !== false) {
+      showSmartClipboardBar(st.clipboardPreview);
     }
 
     // 2. Show automatic badge when user opens an app Lavisto has learned before
@@ -1374,6 +1873,30 @@ async function handleFunctionCall(ev) {
       showToolToast("Preparing your Daily Morning Briefing...");
       const res = await api("/api/briefing/now", { method: "POST" });
       result = res;
+    } else if (name === "snip_region_to_ask") {
+      result = await triggerSnipToAsk(true);
+    } else if (name === "generate_reference_image") {
+      const art = await generateArtReference(args?.prompt || "", !!args?.open_in_paint);
+      if (!art) {
+        isError = true;
+        result = { error: "Could not generate reference image" };
+      } else {
+        result = { ok: true, filename: art.filename, filePath: art.filePath, mode: art.mode, note: "Reference image pinned in Lavisto's Reference Card and saved to Pictures/Lavisto Art." };
+      }
+    } else if (name === "run_desktop_routine") {
+      const res = await runRoutineByQuery(args?.name || "", true);
+      result = { ok: true, routine: res.routine?.name, actionsDone: res.actionsDone || [] };
+    } else if (name === "search_local_files") {
+      const params = new URLSearchParams();
+      if (args?.query) params.set("q", args.query);
+      if (args?.extension) params.set("ext", args.extension);
+      showToolToast(`Searching local files${args?.query ? `: ${args.query}` : ""}...`);
+      const res = await api(`/api/files/search?${params.toString()}`);
+      result = { ok: true, files: (res.items || []).slice(0, 10) };
+    } else if (name === "read_local_file") {
+      const path = args?.path || "";
+      const res = await readLocalFileIntoLive(path, path.split(/[\\/]/).pop() || "file", args?.question || "", true);
+      result = { ok: true, result: res.result };
     } else {
       isError = true;
       result = { error: `Unknown tool: ${name}` };
@@ -1475,9 +1998,10 @@ async function startLiveSession(forceMediaRebuild = false) {
 }
 
 async function connectWebRTC(interactionId, authToken, mediaStream) {
+  const outboundStream = buildOutboundMediaStream(mediaStream);
   const clientAi = new GoogleGenAI({ apiKey: authToken, apiVersion: "v1beta" });
   const transport = new InteractionWebRTCTransport({
-    mediaStream,
+    mediaStream: outboundStream,
     audioElement: els.remoteAudio,
     onPeerConnection: (pc) => {
       pc.addEventListener("track", (event) => {
@@ -1492,6 +2016,7 @@ async function connectWebRTC(interactionId, authToken, mediaStream) {
             state.isLive = false;
             state.session = null;
             state.transport = null;
+            stopSystemAudioLoop();
             scheduleAutoReconnect("Connection dropped — reconnecting...");
           }
         }
@@ -1571,6 +2096,7 @@ async function connectWebRTC(interactionId, authToken, mediaStream) {
         state.isConnecting = false;
         state.session = null;
         state.transport = null;
+        stopSystemAudioLoop();
         clearInterval(state.screenWatchTimer);
         state.screenWatchTimer = null;
         updateLiveButton();
@@ -1588,6 +2114,7 @@ async function connectWebRTC(interactionId, authToken, mediaStream) {
 async function stopLiveSession() {
   state.shouldStayLive = false;
   clearReconnectTimer();
+  stopSystemAudioLoop();
   clearInterval(state.screenWatchTimer);
   state.screenWatchTimer = null;
   const sess = state.session;
@@ -1597,6 +2124,10 @@ async function stopLiveSession() {
   state.isConnecting = false;
   updateLiveButton();
   setStatus("idle", "Ready");
+  if (state.config?.subtitleOverlay) {
+    state.lastSubtitleSent = "";
+    api("/api/desktop/subtitle", { method: "POST", body: JSON.stringify({ enabled: false, speaker: "", text: "" }) }).catch(() => {});
+  }
   if (sess) {
     try { await sess.complete(); } catch { try { await sess.detach(); } catch {} }
   }
@@ -1640,6 +2171,21 @@ async function toggleScreenWatch() {
   syncScreenWatchLoop();
 }
 
+async function setSystemAudioEnabled(enabled) {
+  state.sysAudioEnabled = !!enabled;
+  if (state.config) state.config.systemAudioEnabled = state.sysAudioEnabled;
+  if (els.toggleSysAudio) els.toggleSysAudio.checked = state.sysAudioEnabled;
+  updateMediaButtons();
+  api("/api/config", { method: "POST", body: JSON.stringify({ systemAudioEnabled: state.sysAudioEnabled }) }).catch(() => {});
+  if (state.isLive) {
+    showToolToast(state.sysAudioEnabled ? "Connecting PC speaker audio (WASAPI)..." : "PC speaker audio off — reconnecting...");
+    await stopLiveSession();
+    await startLiveSession(false);
+  } else {
+    showToolToast(state.sysAudioEnabled ? "PC Speaker Listening armed — tap Go Live" : "PC Speaker Listening off");
+  }
+}
+
 // Push-to-Talk via Spacebar when focused outside inputs
 window.addEventListener("keydown", (e) => {
   if (!state.config?.pushToTalk || e.code !== "Space" || e.repeat) return;
@@ -1674,6 +2220,10 @@ els.btnMic.addEventListener("click", toggleMic);
 els.btnCam.addEventListener("click", toggleCamera);
 els.webcamPip.addEventListener("click", toggleCamera);
 els.btnScreen.addEventListener("click", toggleScreenWatch);
+els.btnSnip?.addEventListener("click", () => triggerSnipToAsk(false));
+els.btnSnipStudio?.addEventListener("click", () => triggerSnipToAsk(false));
+els.btnSysAudio?.addEventListener("click", () => setSystemAudioEnabled(!state.sysAudioEnabled));
+els.toggleSysAudio?.addEventListener("change", () => setSystemAudioEnabled(els.toggleSysAudio.checked));
 els.btnLearn.addEventListener("click", () => (state.learningActive ? stopLearningFlow() : startLearningFlow()));
 els.btnLearnStudio.addEventListener("click", () => (state.learningActive ? stopLearningFlow() : startLearningFlow()));
 els.toggleUiControl.addEventListener("change", () => {
@@ -2021,6 +2571,122 @@ els.toggleAutoStart.addEventListener("change", async () => {
   }
 });
 
+// v2.6.0 Reference Art Card, Smart Clipboard, Subtitles, Translation, Wellness, Routines & File Finder Listeners
+els.btnRefClose?.addEventListener("click", () => {
+  els.refImageCard?.classList.add("hidden");
+});
+els.btnRefPaint?.addEventListener("click", () => {
+  openCurrentArtInPaint().catch((err) => showError(err.message));
+});
+els.btnRefTrace?.addEventListener("click", async () => {
+  const prompt = state.currentArt?.prompt || "simple drawing";
+  if (!state.isLive || !state.session) await startLiveSession();
+  if (state.session) {
+    showToolToast(`Asking Lavisto to project tracing guide for "${prompt.slice(0, 28)}"...`);
+    await state.session.send({
+      event_type: "input",
+      content: [{ type: "text", text: `Please call draw_canvas_guide right now for "${prompt}" so I can trace this reference artwork directly on my Microsoft Paint canvas!` }],
+      mode: "immediate",
+    }).catch(() => {});
+  }
+});
+
+els.btnClipClose?.addEventListener("click", () => {
+  els.clipboardPillBar?.classList.add("hidden");
+  clearTimeout(state.clipHideTimer);
+});
+for (const btn of document.querySelectorAll(".clip-act-btn[data-clip-act]")) {
+  btn.addEventListener("click", () => {
+    const act = btn.dataset.clipAct;
+    if (act) handleClipboardAction(act);
+  });
+}
+
+els.routineForm?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const name = (els.routineName?.value || "").trim();
+  const rawApps = (els.routineApps?.value || "").trim();
+  if (!name) return;
+  const openApps = rawApps ? rawApps.split(",").map((s) => s.trim()).filter(Boolean) : [];
+  if (els.routineName) els.routineName.value = "";
+  if (els.routineApps) els.routineApps.value = "";
+  try {
+    await api("/api/routines", {
+      method: "POST",
+      body: JSON.stringify({ name, openApps, windowMode: "docked" }),
+    });
+    loadRoutinesUI();
+    showToolToast(`Saved routine "${name}"!`);
+  } catch (err) {
+    showError(err.message);
+  }
+});
+
+els.artForm?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const prompt = (els.artPromptInput?.value || "").trim();
+  if (!prompt) return;
+  await generateArtReference(prompt, false);
+});
+
+els.fileSearchForm?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const q = (els.fileSearchInput?.value || "").trim();
+  await searchLocalFilesUI(q);
+});
+
+els.toggleSubtitles?.addEventListener("change", () => {
+  const enabled = els.toggleSubtitles.checked;
+  if (state.config) state.config.subtitleOverlay = enabled;
+  updateMediaButtons();
+  api("/api/config", { method: "POST", body: JSON.stringify({ subtitleOverlay: enabled }) }).catch(() => {});
+  if (!enabled) {
+    state.lastSubtitleSent = "";
+    api("/api/desktop/subtitle", { method: "POST", body: JSON.stringify({ enabled: false, speaker: "", text: "" }) }).catch(() => {});
+    showToolToast("Floating Desktop Subtitles off");
+  } else {
+    pushSubtitleOverlay(resolveCurrentAdvisor().name, "Live subtitles active — speak anytime.", true);
+    showToolToast("Floating Desktop Subtitle Bar ON");
+  }
+});
+
+els.selectTranslateLang?.addEventListener("change", async () => {
+  const translateTargetLang = els.selectTranslateLang.value;
+  if (state.config) state.config.translateTargetLang = translateTargetLang;
+  try {
+    await api("/api/config", { method: "POST", body: JSON.stringify({ translateTargetLang }) });
+    if (state.isLive) {
+      showToolToast(translateTargetLang ? `Live Translation → ${translateTargetLang}...` : "Normal Conversation Mode...");
+      await stopLiveSession();
+      await startLiveSession(false);
+    } else {
+      showToolToast(translateTargetLang ? `Live Translation armed (${translateTargetLang})` : "Live Translation off");
+    }
+  } catch (err) {
+    showError(err.message);
+  }
+});
+
+els.toggleSmartClipboard?.addEventListener("change", () => {
+  const smartClipboard = els.toggleSmartClipboard.checked;
+  if (state.config) state.config.smartClipboard = smartClipboard;
+  if (!smartClipboard) els.clipboardPillBar?.classList.add("hidden");
+  api("/api/config", { method: "POST", body: JSON.stringify({ smartClipboard }) }).catch(() => {});
+  showToolToast(smartClipboard ? "Smart Clipboard Action Pills ON" : "Smart Clipboard Action Pills off");
+});
+
+els.toggleWellness?.addEventListener("change", () => {
+  const wellnessCoach = els.toggleWellness.checked;
+  if (state.config) state.config.wellnessCoach = wellnessCoach;
+  syncWellnessTimer();
+  api("/api/config", { method: "POST", body: JSON.stringify({ wellnessCoach }) }).catch(() => {});
+  showToolToast(wellnessCoach ? "Webcam Posture & 20-20-20 Eye Coach ON" : "Wellness Coach paused");
+});
+
+els.btnWellnessNow?.addEventListener("click", () => {
+  triggerWellnessCheck(true).catch((err) => showError(err.message));
+});
+
 // Studio tabs switching
 for (const btn of document.querySelectorAll(".tab-btn")) {
   btn.addEventListener("click", () => {
@@ -2029,6 +2695,7 @@ for (const btn of document.querySelectorAll(".tab-btn")) {
     document.querySelectorAll(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === `tab-${target}`));
     if (target === "memory") {
       loadWorkflowsUI();
+      loadRoutinesUI();
       loadMemoryUI();
       loadRemindersUI();
       loadNotesUI();
@@ -2097,6 +2764,10 @@ els.btnClearTranscript.addEventListener("click", () => {
   state.captions.clear();
   renderTranscript();
   renderCaptions();
+  if (state.config?.subtitleOverlay) {
+    state.lastSubtitleSent = "";
+    api("/api/desktop/subtitle", { method: "POST", body: JSON.stringify({ enabled: false, speaker: "", text: "" }) }).catch(() => {});
+  }
 });
 
 // Custom Photo Upload
@@ -2151,6 +2822,11 @@ els.btnSaveSettings.addEventListener("click", async () => {
       briefingEnabled: els.toggleBriefing ? els.toggleBriefing.checked : false,
       briefingTime: els.inputBriefingTime ? els.inputBriefingTime.value : "09:00",
       briefingTopics: els.inputBriefingTopics ? els.inputBriefingTopics.value.trim() : "",
+      smartClipboard: els.toggleSmartClipboard ? els.toggleSmartClipboard.checked : true,
+      subtitleOverlay: els.toggleSubtitles ? els.toggleSubtitles.checked : false,
+      translateTargetLang: els.selectTranslateLang ? els.selectTranslateLang.value : "",
+      wellnessCoach: els.toggleWellness ? els.toggleWellness.checked : false,
+      systemAudioEnabled: els.toggleSysAudio ? els.toggleSysAudio.checked : false,
       cameraDeviceId: els.selectCamDevice.value,
       micDeviceId: els.selectMicDevice.value,
       speakerDeviceId: els.selectSpkDevice.value,
@@ -2158,6 +2834,9 @@ els.btnSaveSettings.addEventListener("click", async () => {
     };
     const res = await api("/api/config", { method: "POST", body: JSON.stringify(updated) });
     state.config = res.config;
+    state.sysAudioEnabled = !!res.config.systemAudioEnabled;
+    updateMediaButtons();
+    syncWellnessTimer();
     await applySpeakerDevice();
     showToolToast("Settings applied!");
     const devicesChanged = prevCam !== updated.cameraDeviceId || prevMic !== updated.micDeviceId;
@@ -2244,13 +2923,14 @@ async function boot() {
   try {
     const data = await api("/api/config");
     state.config = data.config;
-    state.version = data.version || "2.5.0";
+    state.version = data.version || "2.6.0";
     state.advisors = data.advisors || [];
     state.hasApiKey = !!data.hasApiKey;
     state.maskedKey = data.maskedKey || "";
     state.micEnabled = data.config.micEnabled !== false;
     state.camEnabled = data.config.cameraEnabled !== false;
     state.screenWatch = !!data.config.continuousScreenWatch;
+    state.sysAudioEnabled = !!data.config.systemAudioEnabled;
 
     els.selectVoice.value = data.config.voice || "Fola";
     els.selectLang.value = data.config.language || "en-US";
@@ -2268,6 +2948,11 @@ async function boot() {
     if (els.toggleBriefing) els.toggleBriefing.checked = !!data.config.briefingEnabled;
     if (els.inputBriefingTime) els.inputBriefingTime.value = data.config.briefingTime || "09:00";
     if (els.inputBriefingTopics) els.inputBriefingTopics.value = data.config.briefingTopics || "";
+    if (els.toggleSubtitles) els.toggleSubtitles.checked = !!data.config.subtitleOverlay;
+    if (els.selectTranslateLang) els.selectTranslateLang.value = data.config.translateTargetLang || "";
+    if (els.toggleSysAudio) els.toggleSysAudio.checked = !!data.config.systemAudioEnabled;
+    if (els.toggleSmartClipboard) els.toggleSmartClipboard.checked = data.config.smartClipboard !== false;
+    if (els.toggleWellness) els.toggleWellness.checked = !!data.config.wellnessCoach;
     api("/api/desktop/copilot").then(updateCopilotPill).catch(() => {});
     els.sliderOpacity.value = String(data.config.opacity || 100);
     els.opacityVal.textContent = `${data.config.opacity || 100}%`;
@@ -2286,10 +2971,12 @@ async function boot() {
     renderCaptions();
     renderTranscript();
     loadWorkflowsUI();
+    loadRoutinesUI();
     loadMemoryUI();
     loadRemindersUI();
     loadNotesUI();
     refreshMediaDevices();
+    syncWellnessTimer();
 
     state.desktopPollTimer = setInterval(pollDesktopStatus, 1500);
     state.reminderPollTimer = setInterval(pollDueReminders, 2000);

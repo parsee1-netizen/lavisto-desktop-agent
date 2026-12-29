@@ -114,6 +114,7 @@ const (
 	hotkeyMic       = 2
 	hotkeyCopilotC  = 3 // Win+C
 	hotkeyCopilotHw = 4 // Win+Shift+F23 (Copilot hardware key)
+	hotkeySnip      = 5 // Ctrl+Shift+S (Snip-to-Ask Region Capture)
 
 	vkVolumeMute     = 0xAD
 	vkVolumeDown     = 0xAE
@@ -192,6 +193,8 @@ var (
 	procBeginPaint                 = modUser32.NewProc("BeginPaint")
 	procEndPaint                   = modUser32.NewProc("EndPaint")
 	procInvalidateRect             = modUser32.NewProc("InvalidateRect")
+	procDrawTextW                  = modUser32.NewProc("DrawTextW")
+	procFillRect                   = modUser32.NewProc("FillRect")
 	procRegisterHotKey             = modUser32.NewProc("RegisterHotKey")
 	procUnregisterHotKey           = modUser32.NewProc("UnregisterHotKey")
 	procCreatePopupMenu            = modUser32.NewProc("CreatePopupMenu")
@@ -235,6 +238,8 @@ var (
 	procExtCreatePen           = modGdi32.NewProc("ExtCreatePen")
 	procEllipse                = modGdi32.NewProc("Ellipse")
 	procRectangle              = modGdi32.NewProc("Rectangle")
+	procRoundRect              = modGdi32.NewProc("RoundRect")
+	procCreateFontW            = modGdi32.NewProc("CreateFontW")
 	procMoveToEx               = modGdi32.NewProc("MoveToEx")
 	procLineTo                 = modGdi32.NewProc("LineTo")
 	procSetBkMode              = modGdi32.NewProc("SetBkMode")
@@ -712,6 +717,10 @@ func wndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 				if h.chromium != nil {
 					h.chromium.Eval(`window.__lavistoGlobalMicHotkey && window.__lavistoGlobalMicHotkey()`)
 				}
+			case hotkeySnip:
+				if h.chromium != nil {
+					h.chromium.Eval(`window.__lavistoGlobalSnipHotkey && window.__lavistoGlobalSnipHotkey()`)
+				}
 			}
 			return 0
 		case wmTrayCallback:
@@ -774,6 +783,9 @@ func wndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 			procUnregisterHotKey.Call(hwnd, hotkeyMic)
 			procUnregisterHotKey.Call(hwnd, hotkeyCopilotC)
 			procUnregisterHotKey.Call(hwnd, hotkeyCopilotHw)
+			procUnregisterHotKey.Call(hwnd, hotkeySnip)
+			h.UpdateSubtitleOverlay(false, "", "")
+			h.ClearCanvasGuide()
 			h.removeTrayIcon()
 			procPostQuitMessage.Call(0)
 			return 0
@@ -861,6 +873,7 @@ func (h *WindowsHost) Run(appURL string) {
 	h.addTrayIcon()
 	procRegisterHotKey.Call(hwnd, hotkeyToggle, modControl|modShift|modNoRepeat, uintptr('L'))
 	procRegisterHotKey.Call(hwnd, hotkeyMic, modControl|modShift|modNoRepeat, vkSpace)
+	procRegisterHotKey.Call(hwnd, hotkeySnip, modControl|modShift|modNoRepeat, uintptr('S'))
 	if h.replaceCopilot {
 		h.registerCopilotHotkeys()
 	}
@@ -1280,7 +1293,7 @@ func (h *WindowsHost) OpenTarget(target string, extraApproved []string) error {
 		strings.HasPrefix(strings.ToLower(t), "ms-settings:") ||
 		strings.HasPrefix(strings.ToLower(t), "ms-screenclip:") ||
 		lower == "documents" || lower == "downloads" || lower == "desktop" ||
-		strings.HasPrefix(strings.ToLower(t), strings.ToLower(filepath.Join(home, "Documents", "Lavisto Notes")))
+		IsSafeUserFilePath(t)
 
 	safeApps := map[string]string{
 		"notepad": "notepad.exe", "notepad.exe": "notepad.exe",
@@ -1315,6 +1328,20 @@ func (h *WindowsHost) OpenTarget(target string, extraApproved []string) error {
 	r, _, _ := procShellExecuteW.Call(0, uintptr(unsafe.Pointer(verb)), uintptr(unsafe.Pointer(file)), 0, 0, swShow)
 	if r <= 32 {
 		return errors.New("Windows could not open " + t)
+	}
+	return nil
+}
+
+func (h *WindowsHost) OpenInPaint(filePath string) error {
+	if !IsSafeUserFilePath(filePath) {
+		return errors.New("file path outside allowed user folders")
+	}
+	verb, _ := windows.UTF16PtrFromString("open")
+	exe, _ := windows.UTF16PtrFromString("mspaint.exe")
+	params, _ := windows.UTF16PtrFromString(`"` + filePath + `"`)
+	r, _, _ := procShellExecuteW.Call(0, uintptr(unsafe.Pointer(verb)), uintptr(unsafe.Pointer(exe)), uintptr(unsafe.Pointer(params)), 0, swShow)
+	if r <= 32 {
+		return errors.New("could not open image in Paint")
 	}
 	return nil
 }
@@ -2217,6 +2244,482 @@ func (h *WindowsHost) TypeTextIntoActiveApp(text string, pressEnter bool) error 
 		sendPair(vkReturn, 0, 0)
 	}
 	return nil
+}
+
+// =========================================================================
+// Interactive Snip-to-Ask Region Capture Overlay (Ctrl+Shift+S)
+// =========================================================================
+const snipClassName = "LavistoSnipOverlay"
+
+type snipState struct {
+	dragging bool
+	done     bool
+	canceled bool
+	startX   int32
+	startY   int32
+	curX     int32
+	curY     int32
+	hwnd     uintptr
+}
+
+var (
+	snipOnce   sync.Once
+	snipMu     sync.Mutex
+	activeSnip *snipState
+)
+
+func snipWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
+	const (
+		wmPaint       = 0x000F
+		wmKeyDown     = 0x0100
+		wmLButtonDown = 0x0201
+		wmLButtonUp   = 0x0202
+		wmMouseMove   = 0x0200
+		wmRButtonDown = 0x0204
+		vkEscape      = 0x1B
+	)
+	x := int32(int16(lParam & 0xFFFF))
+	y := int32(int16((lParam >> 16) & 0xFFFF))
+
+	snipMu.Lock()
+	st := activeSnip
+	snipMu.Unlock()
+
+	if st != nil && hwnd == st.hwnd {
+		switch msg {
+		case wmKeyDown:
+			if wParam == vkEscape {
+				st.canceled = true
+				st.done = true
+				procDestroyWindow.Call(hwnd)
+				return 0
+			}
+		case wmRButtonDown:
+			st.canceled = true
+			st.done = true
+			procDestroyWindow.Call(hwnd)
+			return 0
+		case wmLButtonDown:
+			st.dragging = true
+			st.startX, st.startY = x, y
+			st.curX, st.curY = x, y
+			procInvalidateRect.Call(hwnd, 0, 1)
+			return 0
+		case wmMouseMove:
+			if st.dragging {
+				st.curX, st.curY = x, y
+				procInvalidateRect.Call(hwnd, 0, 1)
+			}
+			return 0
+		case wmLButtonUp:
+			if st.dragging {
+				st.curX, st.curY = x, y
+				st.dragging = false
+				st.done = true
+				procDestroyWindow.Call(hwnd)
+			}
+			return 0
+		case wmPaint:
+			var ps paintStruct
+			hdc, _, _ := procBeginPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
+			if hdc != 0 {
+				if st.dragging {
+					x1, x2 := st.startX, st.curX
+					if x1 > x2 {
+						x1, x2 = x2, x1
+					}
+					y1, y2 := st.startY, st.curY
+					if y1 > y2 {
+						y1, y2 = y2, y1
+					}
+					nullBrush, _, _ := procGetStockObject.Call(5)
+					oldBrush, _, _ := procSelectObject.Call(hdc, nullBrush)
+					pen, _, _ := procCreatePen.Call(0, 3, 0x0052B4FF) // golden amber border
+					oldPen, _, _ := procSelectObject.Call(hdc, pen)
+					procRectangle.Call(hdc, uintptr(x1), uintptr(y1), uintptr(x2), uintptr(y2))
+					procSelectObject.Call(hdc, oldPen)
+					procSelectObject.Call(hdc, oldBrush)
+					procDeleteObject.Call(pen)
+				} else {
+					hint := "Drag a box around anything on screen to ask Lavisto  (ESC to cancel)"
+					u16, _ := windows.UTF16FromString(hint)
+					procSetBkMode.Call(hdc, 2)
+					procSetBkColor.Call(hdc, 0x00241812)
+					procSetTextColor.Call(hdc, 0x00FFFFFF)
+					if len(u16) > 1 {
+						procTextOutW.Call(hdc, 36, 28, uintptr(unsafe.Pointer(&u16[0])), uintptr(len(u16)-1))
+					}
+				}
+				procEndPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
+			}
+			return 0
+		}
+	}
+	r, _, _ := procDefWindowProcW.Call(hwnd, msg, wParam, lParam)
+	return r
+}
+
+func (h *WindowsHost) captureMonitorRawBGRA(bounds ScreenBounds) ([]byte, error) {
+	srcW, srcH := bounds.Width, bounds.Height
+	if srcW <= 0 || srcH <= 0 {
+		return nil, errors.New("invalid monitor dimensions")
+	}
+	hdcScreen, _, _ := procGetDC.Call(0)
+	if hdcScreen == 0 {
+		return nil, errors.New("GetDC failed")
+	}
+	defer procReleaseDC.Call(0, hdcScreen)
+	hdcMem, _, _ := procCreateCompatibleDC.Call(hdcScreen)
+	if hdcMem == 0 {
+		return nil, errors.New("CreateCompatibleDC failed")
+	}
+	defer procDeleteDC.Call(hdcMem)
+	hBmp, _, _ := procCreateCompatibleBitmap.Call(hdcScreen, uintptr(srcW), uintptr(srcH))
+	if hBmp == 0 {
+		return nil, errors.New("CreateCompatibleBitmap failed")
+	}
+	defer procDeleteObject.Call(hBmp)
+	oldObj, _, _ := procSelectObject.Call(hdcMem, hBmp)
+	defer procSelectObject.Call(hdcMem, oldObj)
+	procBitBlt.Call(hdcMem, 0, 0, uintptr(srcW), uintptr(srcH), hdcScreen, uintptr(bounds.Left), uintptr(bounds.Top), srccopy)
+
+	var bi bitmapInfo
+	bi.bmiHeader.biSize = uint32(unsafe.Sizeof(bi.bmiHeader))
+	bi.bmiHeader.biWidth = int32(srcW)
+	bi.bmiHeader.biHeight = -int32(srcH)
+	bi.bmiHeader.biPlanes = 1
+	bi.bmiHeader.biBitCount = 32
+	bi.bmiHeader.biCompression = biRGB
+	buf := make([]byte, srcW*srcH*4)
+	r, _, _ := procGetDIBits.Call(hdcMem, hBmp, 0, uintptr(srcH), uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&bi)), dibRGBColors)
+	if r == 0 {
+		return nil, errors.New("GetDIBits failed")
+	}
+	return buf, nil
+}
+
+// CaptureScreenRegionInteractive opens a translucent crosshair snip overlay on the active monitor,
+// lets the user drag a rectangle around anything on screen, and returns the cropped JPEG base64.
+func (h *WindowsHost) CaptureScreenRegionInteractive() (string, error) {
+	extHwnd, _, _ := h.sampleExternalFocus()
+	var pt point
+	procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
+	var bounds ScreenBounds
+	if extHwnd != 0 && extHwnd != h.hwnd {
+		bounds = getMonitorRectForWindowOrPoint(extHwnd, 0, 0, false)
+	} else {
+		bounds = getMonitorRectForWindowOrPoint(0, int(pt.X), int(pt.Y), true)
+	}
+
+	rawBGRA, err := h.captureMonitorRawBGRA(bounds)
+	if err != nil {
+		return "", err
+	}
+
+	resCh := make(chan snipState, 1)
+	go func() {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+
+		hInst, _, _ := procGetModuleHandleW.Call(0)
+		clsPtr, _ := windows.UTF16PtrFromString(snipClassName)
+		snipOnce.Do(func() {
+			dimBrush, _, _ := procCreateSolidBrush.Call(0x0018120C)
+			crossCursor, _, _ := procLoadCursorW.Call(0, 32515) // IDC_CROSS
+			wc := wndClassExW{
+				cbSize:        uint32(unsafe.Sizeof(wndClassExW{})),
+				lpfnWndProc:   syscall.NewCallback(snipWndProc),
+				hInstance:     hInst,
+				hCursor:       crossCursor,
+				hbrBackground: dimBrush,
+				lpszClassName: clsPtr,
+			}
+			procRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc)))
+		})
+
+		st := &snipState{}
+		hwnd, _, _ := procCreateWindowExW.Call(
+			wsExLayered|wsExTopMost|wsExToolWindow,
+			uintptr(unsafe.Pointer(clsPtr)),
+			0,
+			wsPopup|wsVisible,
+			uintptr(bounds.Left), uintptr(bounds.Top), uintptr(bounds.Width), uintptr(bounds.Height),
+			0, 0, hInst, 0,
+		)
+		if hwnd == 0 {
+			st.canceled = true
+			resCh <- *st
+			return
+		}
+		st.hwnd = hwnd
+		snipMu.Lock()
+		activeSnip = st
+		snipMu.Unlock()
+		defer func() {
+			snipMu.Lock()
+			if activeSnip == st {
+				activeSnip = nil
+			}
+			snipMu.Unlock()
+		}()
+
+		procSetLayeredWindowAttributes.Call(hwnd, 0, 82, lwaAlpha)
+		procShowWindow.Call(hwnd, swShow)
+		procSetForegroundWindow.Call(hwnd)
+		procInvalidateRect.Call(hwnd, 0, 1)
+		procUpdateWindow.Call(hwnd)
+
+		var m msgStruct
+		for !st.done {
+			r, _, _ := procGetMessageW.Call(uintptr(unsafe.Pointer(&m)), hwnd, 0, 0)
+			if int32(r) <= 0 {
+				break
+			}
+			procTranslateMessage.Call(uintptr(unsafe.Pointer(&m)))
+			procDispatchMessageW.Call(uintptr(unsafe.Pointer(&m)))
+		}
+		resCh <- *st
+	}()
+
+	st := <-resCh
+	if st.canceled {
+		return "", errors.New("snip cancelled")
+	}
+
+	x1, x2 := int(st.startX), int(st.curX)
+	if x1 > x2 {
+		x1, x2 = x2, x1
+	}
+	y1, y2 := int(st.startY), int(st.curY)
+	if y1 > y2 {
+		y1, y2 = y2, y1
+	}
+	if x1 < 0 {
+		x1 = 0
+	}
+	if y1 < 0 {
+		y1 = 0
+	}
+	if x2 > bounds.Width {
+		x2 = bounds.Width
+	}
+	if y2 > bounds.Height {
+		y2 = bounds.Height
+	}
+	cw, ch := x2-x1, y2-y1
+	if cw < 16 || ch < 16 {
+		return "", errors.New("selection too small — drag a wider box")
+	}
+
+	dstW, dstH := cw, ch
+	if dstW > 1200 {
+		dstH = dstH * 1200 / dstW
+		dstW = 1200
+	}
+	img := image.NewRGBA(image.Rect(0, 0, dstW, dstH))
+	for y := 0; y < dstH; y++ {
+		sy := y1 + y*ch/dstH
+		for x := 0; x < dstW; x++ {
+			sx := x1 + x*cw/dstW
+			off := (sy*bounds.Width + sx) * 4
+			img.SetRGBA(x, y, color.RGBA{R: rawBGRA[off+2], G: rawBGRA[off+1], B: rawBGRA[off], A: 255})
+		}
+	}
+	var out bytes.Buffer
+	if err := jpeg.Encode(&out, img, &jpeg.Options{Quality: 85}); err != nil {
+		return "", err
+	}
+	return base64.StdEncoding.EncodeToString(out.Bytes()), nil
+}
+
+// =========================================================================
+// Live Click-Through Floating Subtitle & Translation Bar Overlay
+// =========================================================================
+const subtitleClassName = "LavistoSubtitleOverlay"
+
+var (
+	subOnce    sync.Once
+	subMu      sync.Mutex
+	subHwnd    uintptr
+	subRunning bool
+	subSpeaker string
+	subText    string
+	subFont    uintptr
+)
+
+func subtitleWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
+	const (
+		wmPaint     = 0x000F
+		dtCenter    = 0x0001
+		dtWordBreak = 0x0010
+		dtEndEllip  = 0x8000
+	)
+	if msg == wmPaint {
+		var ps paintStruct
+		hdc, _, _ := procBeginPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
+		if hdc != 0 {
+			var wr rect
+			procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&wr)))
+			w := wr.Right - wr.Left
+			ht := wr.Bottom - wr.Top
+
+			subMu.Lock()
+			sp := subSpeaker
+			txt := subText
+			fnt := subFont
+			subMu.Unlock()
+
+			// Rounded dark slate subtitle pill with warm amber rim
+			bgBrush, _, _ := procCreateSolidBrush.Call(0x00221612)
+			borderPen, _, _ := procCreatePen.Call(0, 2, 0x0062A9F5)
+			oldBrush, _, _ := procSelectObject.Call(hdc, bgBrush)
+			oldPen, _, _ := procSelectObject.Call(hdc, borderPen)
+			procRoundRect.Call(hdc, 2, 2, uintptr(w-2), uintptr(ht-2), 20, 20)
+			procSelectObject.Call(hdc, oldPen)
+			procSelectObject.Call(hdc, oldBrush)
+			procDeleteObject.Call(borderPen)
+			procDeleteObject.Call(bgBrush)
+
+			var oldFont uintptr
+			if fnt != 0 {
+				oldFont, _, _ = procSelectObject.Call(hdc, fnt)
+			}
+			procSetBkMode.Call(hdc, 1) // TRANSPARENT
+			display := strings.TrimSpace(txt)
+			if sp != "" && display != "" {
+				display = sp + ": " + display
+			}
+			if display == "" {
+				display = "Lavisto Live Subtitles Active..."
+			}
+			procSetTextColor.Call(hdc, 0x00FAFAFF)
+			u16, _ := windows.UTF16FromString(display)
+			if len(u16) > 1 {
+				rc := rect{Left: 20, Top: 14, Right: w - 20, Bottom: ht - 12}
+				procDrawTextW.Call(hdc, uintptr(unsafe.Pointer(&u16[0])), uintptr(len(u16)-1), uintptr(unsafe.Pointer(&rc)), dtCenter|dtWordBreak|dtEndEllip)
+			}
+			if oldFont != 0 {
+				procSelectObject.Call(hdc, oldFont)
+			}
+			procEndPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
+		}
+		return 0
+	}
+	r, _, _ := procDefWindowProcW.Call(hwnd, msg, wParam, lParam)
+	return r
+}
+
+func (h *WindowsHost) UpdateSubtitleOverlay(enabled bool, speaker, text string) {
+	subMu.Lock()
+	subSpeaker = speaker
+	subText = text
+	hwnd := subHwnd
+	running := subRunning
+	if !enabled {
+		subRunning = false
+		subMu.Unlock()
+		if hwnd != 0 {
+			procPostMessageW.Call(hwnd, wmClose, 0, 0)
+		}
+		return
+	}
+	if running {
+		subMu.Unlock()
+		if hwnd != 0 {
+			procInvalidateRect.Call(hwnd, 0, 1)
+		}
+		return
+	}
+	subRunning = true
+	subMu.Unlock()
+
+	go func() {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+
+		hInst, _, _ := procGetModuleHandleW.Call(0)
+		clsPtr, _ := windows.UTF16PtrFromString(subtitleClassName)
+
+		subOnce.Do(func() {
+			blackBrush, _, _ := procCreateSolidBrush.Call(0x00000000)
+			face, _ := windows.UTF16PtrFromString("Segoe UI Semibold")
+			// CreateFontW(height=-24, ..., weight=600, ..., face)
+			subFont, _, _ = procCreateFontW.Call(
+				^uintptr(23), 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 5, 0,
+				uintptr(unsafe.Pointer(face)),
+			)
+			wc := wndClassExW{
+				cbSize:        uint32(unsafe.Sizeof(wndClassExW{})),
+				lpfnWndProc:   syscall.NewCallback(subtitleWndProc),
+				hInstance:     hInst,
+				hbrBackground: blackBrush,
+				lpszClassName: clsPtr,
+			}
+			procRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc)))
+		})
+
+		var wa rect
+		if r, _, _ := procSystemParametersInfoW.Call(spiGetWorkArea, 0, uintptr(unsafe.Pointer(&wa)), 0); r == 0 {
+			wa = rect{0, 0, 1920, 1040}
+		}
+		barW := int32(float64(wa.Right-wa.Left) * 0.62)
+		if barW < 520 {
+			barW = 520
+		}
+		if barW > 1100 {
+			barW = 1100
+		}
+		barH := int32(82)
+		barX := wa.Left + (wa.Right-wa.Left-barW)/2
+		barY := wa.Bottom - barH - 22
+
+		hwnd, _, _ := procCreateWindowExW.Call(
+			wsExLayered|wsExTransparent|wsExTopMost|wsExToolWindow,
+			uintptr(unsafe.Pointer(clsPtr)),
+			0,
+			wsPopup|wsVisible,
+			uintptr(barX), uintptr(barY), uintptr(barW), uintptr(barH),
+			0, 0, hInst, 0,
+		)
+		if hwnd == 0 {
+			subMu.Lock()
+			subRunning = false
+			subMu.Unlock()
+			return
+		}
+		subMu.Lock()
+		subHwnd = hwnd
+		stillWanted := subRunning
+		subMu.Unlock()
+		if !stillWanted {
+			procDestroyWindow.Call(hwnd)
+			return
+		}
+		defer func() {
+			subMu.Lock()
+			if subHwnd == hwnd {
+				subHwnd = 0
+			}
+			subRunning = false
+			subMu.Unlock()
+			procDestroyWindow.Call(hwnd)
+		}()
+
+		procSetLayeredWindowAttributes.Call(hwnd, 0x00000000, 228, lwaColorKey|lwaAlpha)
+		procShowWindow.Call(hwnd, 4) // SW_SHOWNOACTIVATE
+		procInvalidateRect.Call(hwnd, 0, 1)
+		procUpdateWindow.Call(hwnd)
+
+		var m msgStruct
+		for {
+			r, _, _ := procGetMessageW.Call(uintptr(unsafe.Pointer(&m)), hwnd, 0, 0)
+			if int32(r) <= 0 || m.Message == wmClose || m.Message == wmDestroy {
+				break
+			}
+			procTranslateMessage.Call(uintptr(unsafe.Pointer(&m)))
+			procDispatchMessageW.Call(uintptr(unsafe.Pointer(&m)))
+		}
+	}()
 }
 
 
