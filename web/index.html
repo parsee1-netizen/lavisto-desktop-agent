@@ -293,9 +293,28 @@
         </div>
       </div>
 
-      <!-- TAB 4: DESKTOP, DEVICES & UPDATES -->
+      <!-- TAB 4: DESKTOP, COPILOT TAKEOVER, DEVICES & UPDATES -->
       <div class="tab-panel" id="tab-desktop">
         <div class="studio-scroll">
+          <div class="studio-section copilot-box">
+            <div class="section-head">
+              <h3>Windows Copilot Takeover</h3>
+              <span id="copilot-status-pill" class="tiny muted">Default Windows</span>
+            </div>
+            <label class="toggle-row">
+              <span>
+                <strong>Replace Windows Copilot with Lavisto</strong>
+                <small>Hides built-in Copilot &amp; binds Win+C + Copilot Key to Lavisto</small>
+              </span>
+              <input type="checkbox" id="toggle-copilot-takeover" />
+            </label>
+            <div class="chip-row">
+              <button id="btn-dock-copilot" class="chip-btn" type="button">Dock Right (Copilot Style)</button>
+              <button id="btn-copilot-key-settings" class="chip-btn" type="button">Windows Copilot Key Settings</button>
+            </div>
+            <p class="tiny muted">100% reversible anytime. Also gives Lavisto voice control over Dark/Light mode, Window Snap, Wi-Fi/Bluetooth/Sound settings, Lock Screen, and Snipping Tool.</p>
+          </div>
+
           <div class="studio-section">
             <h3>Floating Window</h3>
             <label class="toggle-row">

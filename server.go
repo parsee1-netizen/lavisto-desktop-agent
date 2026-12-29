@@ -44,6 +44,9 @@ type DesktopHost interface {
 	CopyClipboard(text string) error
 	ReadClipboard() (string, error)
 	MediaControl(action string) error
+	WindowsSystemControl(action string) error
+	SetCopilotTakeover(enable bool) (map[string]any, error)
+	GetCopilotStatus() map[string]any
 }
 
 type AdvisorPreset struct {
@@ -132,6 +135,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/desktop/open", s.handleOpenTarget)
 	mux.HandleFunc("/api/desktop/clipboard", s.handleClipboard)
 	mux.HandleFunc("/api/desktop/media", s.handleMediaControl)
+	mux.HandleFunc("/api/desktop/system", s.handleSystemControl)
+	mux.HandleFunc("/api/desktop/copilot", s.handleCopilotTakeover)
 
 	// Window management
 	mux.HandleFunc("/api/window/mode", s.handleWindowMode)
@@ -733,6 +738,63 @@ func (s *Server) handleMediaControl(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+func (s *Server) handleSystemControl(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	var req struct {
+		Action string `json:"action"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request"})
+		return
+	}
+	if s.host == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "desktop host unavailable"})
+		return
+	}
+	if err := s.host.WindowsSystemControl(strings.TrimSpace(req.Action)); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "action": req.Action})
+}
+
+func (s *Server) handleCopilotTakeover(w http.ResponseWriter, r *http.Request) {
+	if s.host == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "desktop host unavailable"})
+		return
+	}
+	if r.Method == http.MethodGet {
+		writeJSON(w, http.StatusOK, s.host.GetCopilotStatus())
+		return
+	}
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	var req struct {
+		Enabled bool `json:"enabled"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request"})
+		return
+	}
+	status, err := s.host.SetCopilotTakeover(req.Enabled)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	_ = s.store.Update(func(c *AppConfig) {
+		c.ReplaceCopilot = req.Enabled
+		if req.Enabled {
+			c.StartWithWindows = platformGetAutoStart()
+		}
+	})
+	writeJSON(w, http.StatusOK, status)
+}
+
 func (s *Server) handleWindowMode(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
@@ -742,7 +804,7 @@ func (s *Server) handleWindowMode(w http.ResponseWriter, r *http.Request) {
 		Mode string `json:"mode"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
-	if req.Mode != "mini" && req.Mode != "floating" && req.Mode != "studio" {
+	if req.Mode != "mini" && req.Mode != "floating" && req.Mode != "docked" && req.Mode != "studio" {
 		req.Mode = "floating"
 	}
 	_ = s.store.Update(func(c *AppConfig) { c.WindowMode = req.Mode })

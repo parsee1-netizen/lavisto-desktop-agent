@@ -12,11 +12,12 @@ import (
 )
 
 type LinuxDevHost struct {
-	store *ConfigStore
+	store          *ConfigStore
+	replaceCopilot bool
 }
 
 func newPlatformHost(store *ConfigStore) *LinuxDevHost {
-	return &LinuxDevHost{store: store}
+	return &LinuxDevHost{store: store, replaceCopilot: store.Get().ReplaceCopilot}
 }
 
 func (h *LinuxDevHost) Run(appURL string) {
@@ -59,5 +60,28 @@ func (h *LinuxDevHost) MediaControl(action string) error {
 	return nil
 }
 
+func (h *LinuxDevHost) WindowsSystemControl(action string) error {
+	log.Printf("[dev] WindowsSystemControl(%s)", action)
+	return nil
+}
+
+func (h *LinuxDevHost) GetCopilotStatus() map[string]any {
+	return map[string]any{
+		"enabled":              h.replaceCopilot,
+		"copilotHidden":        h.replaceCopilot,
+		"winCRegistered":       h.replaceCopilot,
+		"copilotKeyRegistered": h.replaceCopilot,
+	}
+}
+
+func (h *LinuxDevHost) SetCopilotTakeover(enable bool) (map[string]any, error) {
+	h.replaceCopilot = enable
+	st := h.GetCopilotStatus()
+	st["ok"] = true
+	st["message"] = "Copilot takeover preview updated"
+	return st, nil
+}
+
 func platformGetAutoStart() bool       { return false }
 func platformSetAutoStart(bool) error  { return nil }
+func platformGetCopilotTakeover() bool { return false }

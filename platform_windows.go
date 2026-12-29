@@ -10,6 +10,7 @@ import (
 	"image/color"
 	"image/jpeg"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -52,12 +53,14 @@ const (
 
 	hwndTopMost   = ^uintptr(0) // -1
 	hwndNoTopMost = ^uintptr(1) // -2
+	hwndBroadcast = 0xFFFF
 
 	wmDestroy       = 0x0002
 	wmMove          = 0x0003
 	wmSize          = 0x0005
 	wmActivate      = 0x0006
 	wmClose         = 0x0010
+	wmSettingChange = 0x001A
 	wmGetMinMax     = 0x0024
 	wmSetIcon       = 0x0080
 	wmNCLButtonDown = 0x00A1
@@ -91,11 +94,19 @@ const (
 	tpmRightButton = 0x0002
 	tpmBottomAlign = 0x0020
 
-	modControl   = 0x0002
-	modShift     = 0x0004
-	vkSpace      = 0x20
-	hotkeyToggle = 1
-	hotkeyMic    = 2
+	modControl      = 0x0002
+	modShift        = 0x0004
+	modWin          = 0x0008
+	modNoRepeat     = 0x4000
+	vkSpace         = 0x20
+	vkLeft          = 0x25
+	vkRight         = 0x27
+	vkLWin          = 0x5B
+	vkF23           = 0x86 // Physical Windows Copilot key sends Win+Shift+F23
+	hotkeyToggle    = 1
+	hotkeyMic       = 2
+	hotkeyCopilotC  = 3 // Win+C
+	hotkeyCopilotHw = 4 // Win+Shift+F23 (Copilot hardware key)
 
 	vkVolumeMute     = 0xAD
 	vkVolumeDown     = 0xAE
@@ -117,10 +128,11 @@ const (
 	idTrayToggle    = 1001
 	idTrayFloating  = 1002
 	idTrayMini      = 1003
-	idTrayStudio    = 1004
-	idTrayTopMost   = 1005
-	idTrayFrameless = 1006
-	idTrayQuit      = 1007
+	idTrayDocked    = 1004
+	idTrayStudio    = 1005
+	idTrayTopMost   = 1006
+	idTrayFrameless = 1007
+	idTrayQuit      = 1008
 )
 
 var (
@@ -131,50 +143,52 @@ var (
 	modDwmapi   = windows.NewLazySystemDLL("dwmapi.dll")
 	modOle32    = windows.NewLazySystemDLL("ole32.dll")
 
-	procRegisterClassExW             = modUser32.NewProc("RegisterClassExW")
-	procCreateWindowExW              = modUser32.NewProc("CreateWindowExW")
-	procDefWindowProcW               = modUser32.NewProc("DefWindowProcW")
-	procDestroyWindow                = modUser32.NewProc("DestroyWindow")
-	procShowWindow                   = modUser32.NewProc("ShowWindow")
-	procUpdateWindow                 = modUser32.NewProc("UpdateWindow")
-	procSetWindowPos                 = modUser32.NewProc("SetWindowPos")
-	procGetWindowLongPtrW            = modUser32.NewProc("GetWindowLongPtrW")
-	procSetWindowLongPtrW            = modUser32.NewProc("SetWindowLongPtrW")
-	procSetLayeredWindowAttributes   = modUser32.NewProc("SetLayeredWindowAttributes")
-	procReleaseCapture               = modUser32.NewProc("ReleaseCapture")
-	procSetForegroundWindow          = modUser32.NewProc("SetForegroundWindow")
-	procIsWindowVisible              = modUser32.NewProc("IsWindowVisible")
-	procFindWindowW                  = modUser32.NewProc("FindWindowW")
-	procGetMessageW                  = modUser32.NewProc("GetMessageW")
-	procTranslateMessage             = modUser32.NewProc("TranslateMessage")
-	procDispatchMessageW             = modUser32.NewProc("DispatchMessageW")
-	procPostQuitMessage              = modUser32.NewProc("PostQuitMessage")
-	procPostMessageW                 = modUser32.NewProc("PostMessageW")
-	procSendMessageW                 = modUser32.NewProc("SendMessageW")
-	procLoadImageW                   = modUser32.NewProc("LoadImageW")
-	procLoadCursorW                  = modUser32.NewProc("LoadCursorW")
-	procMessageBoxW                  = modUser32.NewProc("MessageBoxW")
-	procSystemParametersInfoW        = modUser32.NewProc("SystemParametersInfoW")
-	procGetSystemMetrics             = modUser32.NewProc("GetSystemMetrics")
-	procGetForegroundWindow          = modUser32.NewProc("GetForegroundWindow")
-	procGetWindowTextW               = modUser32.NewProc("GetWindowTextW")
-	procRegisterHotKey               = modUser32.NewProc("RegisterHotKey")
-	procUnregisterHotKey             = modUser32.NewProc("UnregisterHotKey")
-	procCreatePopupMenu              = modUser32.NewProc("CreatePopupMenu")
-	procAppendMenuW                  = modUser32.NewProc("AppendMenuW")
-	procTrackPopupMenu               = modUser32.NewProc("TrackPopupMenu")
-	procDestroyMenu                  = modUser32.NewProc("DestroyMenu")
-	procGetCursorPos                 = modUser32.NewProc("GetCursorPos")
-	procGetDC                        = modUser32.NewProc("GetDC")
-	procReleaseDC                    = modUser32.NewProc("ReleaseDC")
-	procOpenClipboard                = modUser32.NewProc("OpenClipboard")
-	procEmptyClipboard               = modUser32.NewProc("EmptyClipboard")
-	procGetClipboardData             = modUser32.NewProc("GetClipboardData")
-	procSetClipboardData             = modUser32.NewProc("SetClipboardData")
-	procCloseClipboard               = modUser32.NewProc("CloseClipboard")
-	procKeybdEvent                   = modUser32.NewProc("keybd_event")
-	procSetProcessDpiAwareCtx        = modUser32.NewProc("SetProcessDpiAwarenessContext")
-	procSetProcessDPIAware           = modUser32.NewProc("SetProcessDPIAware")
+	procRegisterClassExW           = modUser32.NewProc("RegisterClassExW")
+	procCreateWindowExW            = modUser32.NewProc("CreateWindowExW")
+	procDefWindowProcW             = modUser32.NewProc("DefWindowProcW")
+	procDestroyWindow              = modUser32.NewProc("DestroyWindow")
+	procShowWindow                 = modUser32.NewProc("ShowWindow")
+	procUpdateWindow               = modUser32.NewProc("UpdateWindow")
+	procSetWindowPos               = modUser32.NewProc("SetWindowPos")
+	procGetWindowLongPtrW          = modUser32.NewProc("GetWindowLongPtrW")
+	procSetWindowLongPtrW          = modUser32.NewProc("SetWindowLongPtrW")
+	procSetLayeredWindowAttributes = modUser32.NewProc("SetLayeredWindowAttributes")
+	procReleaseCapture             = modUser32.NewProc("ReleaseCapture")
+	procSetForegroundWindow        = modUser32.NewProc("SetForegroundWindow")
+	procIsWindowVisible            = modUser32.NewProc("IsWindowVisible")
+	procFindWindowW                = modUser32.NewProc("FindWindowW")
+	procGetMessageW                = modUser32.NewProc("GetMessageW")
+	procTranslateMessage           = modUser32.NewProc("TranslateMessage")
+	procDispatchMessageW           = modUser32.NewProc("DispatchMessageW")
+	procPostQuitMessage            = modUser32.NewProc("PostQuitMessage")
+	procPostMessageW               = modUser32.NewProc("PostMessageW")
+	procSendMessageW               = modUser32.NewProc("SendMessageW")
+	procSendMessageTimeoutW        = modUser32.NewProc("SendMessageTimeoutW")
+	procLoadImageW                 = modUser32.NewProc("LoadImageW")
+	procLoadCursorW                = modUser32.NewProc("LoadCursorW")
+	procMessageBoxW                = modUser32.NewProc("MessageBoxW")
+	procSystemParametersInfoW      = modUser32.NewProc("SystemParametersInfoW")
+	procGetSystemMetrics           = modUser32.NewProc("GetSystemMetrics")
+	procGetForegroundWindow        = modUser32.NewProc("GetForegroundWindow")
+	procGetWindowTextW             = modUser32.NewProc("GetWindowTextW")
+	procRegisterHotKey             = modUser32.NewProc("RegisterHotKey")
+	procUnregisterHotKey           = modUser32.NewProc("UnregisterHotKey")
+	procCreatePopupMenu            = modUser32.NewProc("CreatePopupMenu")
+	procAppendMenuW                = modUser32.NewProc("AppendMenuW")
+	procTrackPopupMenu             = modUser32.NewProc("TrackPopupMenu")
+	procDestroyMenu                = modUser32.NewProc("DestroyMenu")
+	procGetCursorPos               = modUser32.NewProc("GetCursorPos")
+	procGetDC                      = modUser32.NewProc("GetDC")
+	procReleaseDC                  = modUser32.NewProc("ReleaseDC")
+	procOpenClipboard              = modUser32.NewProc("OpenClipboard")
+	procEmptyClipboard             = modUser32.NewProc("EmptyClipboard")
+	procGetClipboardData           = modUser32.NewProc("GetClipboardData")
+	procSetClipboardData           = modUser32.NewProc("SetClipboardData")
+	procCloseClipboard             = modUser32.NewProc("CloseClipboard")
+	procKeybdEvent                 = modUser32.NewProc("keybd_event")
+	procLockWorkStation            = modUser32.NewProc("LockWorkStation")
+	procSetProcessDpiAwareCtx      = modUser32.NewProc("SetProcessDpiAwarenessContext")
+	procSetProcessDPIAware         = modUser32.NewProc("SetProcessDPIAware")
 
 	procGetModuleHandleW = modKernel32.NewProc("GetModuleHandleW")
 	procGlobalAlloc      = modKernel32.NewProc("GlobalAlloc")
@@ -270,15 +284,18 @@ type bitmapInfo struct {
 }
 
 type WindowsHost struct {
-	store       *ConfigStore
-	hwnd        uintptr
-	hIcon       uintptr
-	chromium    *edge.Chromium
-	alwaysOnTop bool
-	frameless   bool
-	opacity     int
-	mode        string
-	mutexHandle windows.Handle
+	store                *ConfigStore
+	hwnd                 uintptr
+	hIcon                uintptr
+	chromium             *edge.Chromium
+	alwaysOnTop          bool
+	frameless            bool
+	replaceCopilot       bool
+	winCRegistered       bool
+	copilotKeyRegistered bool
+	opacity              int
+	mode                 string
+	mutexHandle          windows.Handle
 
 	dispatchMu sync.Mutex
 	dispatchQ  []func()
@@ -308,12 +325,13 @@ func newPlatformHost(store *ConfigStore) *WindowsHost {
 		op = 100
 	}
 	return &WindowsHost{
-		store:       store,
-		alwaysOnTop: cfg.AlwaysOnTop,
-		frameless:   cfg.FramelessFloating,
-		opacity:     op,
-		mode:        cfg.WindowMode,
-		mutexHandle: h,
+		store:          store,
+		alwaysOnTop:    cfg.AlwaysOnTop,
+		frameless:      cfg.FramelessFloating,
+		replaceCopilot: cfg.ReplaceCopilot,
+		opacity:        op,
+		mode:           cfg.WindowMode,
+		mutexHandle:    h,
 	}
 }
 
@@ -336,25 +354,26 @@ func (h *WindowsHost) drainDispatch() {
 	}
 }
 
-func modeDimensions(mode string) (int32, int32) {
-	switch mode {
-	case "mini":
-		return 236, 300
-	case "studio":
-		return 980, 700
-	default:
-		return 370, 576
-	}
-}
-
 func (h *WindowsHost) positionForMode(mode string) (int32, int32, int32, int32) {
-	w, ht := modeDimensions(mode)
 	var wa rect
 	r, _, _ := procSystemParametersInfoW.Call(spiGetWorkArea, 0, uintptr(unsafe.Pointer(&wa)), 0)
 	if r == 0 {
 		wa = rect{0, 0, 1280, 720}
 	}
-	if mode == "studio" {
+	switch mode {
+	case "mini":
+		w, ht := int32(236), int32(300)
+		return wa.Right - w - 20, wa.Bottom - ht - 20, w, ht
+	case "docked":
+		// Full-height Windows Copilot right-edge sidebar dock
+		w := int32(410)
+		if wa.Right-wa.Left < 900 {
+			w = int32(350)
+		}
+		ht := wa.Bottom - wa.Top
+		return wa.Right - w, wa.Top, w, ht
+	case "studio":
+		w, ht := int32(980), int32(700)
 		x := wa.Left + (wa.Right-wa.Left-w)/2
 		y := wa.Top + (wa.Bottom-wa.Top-ht)/2
 		if x < wa.Left {
@@ -364,20 +383,24 @@ func (h *WindowsHost) positionForMode(mode string) (int32, int32, int32, int32) 
 			y = wa.Top + 20
 		}
 		return x, y, w, ht
+	default:
+		w, ht := int32(370), int32(576)
+		x := wa.Right - w - 20
+		y := wa.Bottom - ht - 20
+		if x < wa.Left {
+			x = wa.Left + 12
+		}
+		if y < wa.Top {
+			y = wa.Top + 12
+		}
+		return x, y, w, ht
 	}
-	margin := int32(20)
-	x := wa.Right - w - margin
-	y := wa.Bottom - ht - margin
-	if x < wa.Left {
-		x = wa.Left + 12
-	}
-	if y < wa.Top {
-		y = wa.Top + 12
-	}
-	return x, y, w, ht
 }
 
 func (h *WindowsHost) shouldUseFrameless() bool {
+	if h.mode == "docked" {
+		return true
+	}
 	return h.frameless && (h.mode == "floating" || h.mode == "mini")
 }
 
@@ -392,7 +415,6 @@ func (h *WindowsHost) applyWindowChrome() {
 		style = wsOverlappedWindow | wsVisible
 	}
 	procSetWindowLongPtrW.Call(h.hwnd, gwlStyle, style)
-	// Request Windows 11 rounded corners (DWMWA_WINDOW_CORNER_PREFERENCE = 33, DWMWCP_ROUND = 2)
 	var round uint32 = 2
 	procDwmSetWindowAttribute.Call(h.hwnd, 33, uintptr(unsafe.Pointer(&round)), 4)
 	procSetWindowPos.Call(h.hwnd, 0, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoZOrder|swpFrameChanged)
@@ -434,7 +456,7 @@ func (h *WindowsHost) applyMode(mode string) {
 	h.applyWindowChrome()
 	x, y, w, ht := h.positionForMode(mode)
 	z := hwndNoTopMost
-	if h.alwaysOnTop {
+	if h.alwaysOnTop || mode == "docked" {
 		z = hwndTopMost
 	}
 	procSetWindowPos.Call(h.hwnd, z, uintptr(x), uintptr(y), uintptr(w), uintptr(ht), swpShowWindow|swpFrameChanged)
@@ -443,16 +465,33 @@ func (h *WindowsHost) applyMode(mode string) {
 	}
 }
 
-func (h *WindowsHost) SetMode(mode string) {
-	h.dispatch(func() { h.applyMode(mode) })
+func (h *WindowsHost) registerCopilotHotkeys() {
+	if h.hwnd == 0 {
+		return
+	}
+	procUnregisterHotKey.Call(h.hwnd, hotkeyCopilotC)
+	procUnregisterHotKey.Call(h.hwnd, hotkeyCopilotHw)
+	r1, _, _ := procRegisterHotKey.Call(h.hwnd, hotkeyCopilotC, modWin|modNoRepeat, uintptr('C'))
+	r2, _, _ := procRegisterHotKey.Call(h.hwnd, hotkeyCopilotHw, modWin|modShift|modNoRepeat, vkF23)
+	h.winCRegistered = r1 != 0
+	h.copilotKeyRegistered = r2 != 0
 }
 
-func (h *WindowsHost) SetTopMost(top bool) {
-	h.dispatch(func() {
-		h.alwaysOnTop = top
-		h.applyTopMost()
-	})
+func (h *WindowsHost) unregisterCopilotHotkeys() {
+	if h.hwnd == 0 {
+		return
+	}
+	procUnregisterHotKey.Call(h.hwnd, hotkeyCopilotC)
+	procUnregisterHotKey.Call(h.hwnd, hotkeyCopilotHw)
+	h.winCRegistered = false
+	h.copilotKeyRegistered = false
 }
+
+func (h *WindowsHost) SetMode(mode string)        { h.dispatch(func() { h.applyMode(mode) }) }
+func (h *WindowsHost) SetTopMost(top bool)        { h.dispatch(func() { h.alwaysOnTop = top; h.applyTopMost() }) }
+func (h *WindowsHost) SetOpacity(percent int)     { h.dispatch(func() { h.opacity = percent; h.applyOpacity() }) }
+func (h *WindowsHost) HideToTray()                { h.dispatch(func() { if h.hwnd != 0 { procShowWindow.Call(h.hwnd, swHide) } }) }
+func (h *WindowsHost) Quit()                      { h.dispatch(func() { if h.hwnd != 0 { procDestroyWindow.Call(h.hwnd) } }) }
 
 func (h *WindowsHost) SetFrameless(frameless bool) {
 	h.dispatch(func() {
@@ -464,26 +503,11 @@ func (h *WindowsHost) SetFrameless(frameless bool) {
 	})
 }
 
-func (h *WindowsHost) SetOpacity(percent int) {
-	h.dispatch(func() {
-		h.opacity = percent
-		h.applyOpacity()
-	})
-}
-
 func (h *WindowsHost) StartDrag() {
 	h.dispatch(func() {
 		if h.hwnd != 0 {
 			procReleaseCapture.Call()
 			procSendMessageW.Call(h.hwnd, wmNCLButtonDown, htCaption, 0)
-		}
-	})
-}
-
-func (h *WindowsHost) HideToTray() {
-	h.dispatch(func() {
-		if h.hwnd != 0 {
-			procShowWindow.Call(h.hwnd, swHide)
 		}
 	})
 }
@@ -503,14 +527,6 @@ func (h *WindowsHost) ToggleVisible() {
 	}
 }
 
-func (h *WindowsHost) Quit() {
-	h.dispatch(func() {
-		if h.hwnd != 0 {
-			procDestroyWindow.Call(h.hwnd)
-		}
-	})
-}
-
 func (h *WindowsHost) addTrayIcon() {
 	var nid notifyIconDataW
 	nid.cbSize = uint32(unsafe.Sizeof(nid))
@@ -519,7 +535,7 @@ func (h *WindowsHost) addTrayIcon() {
 	nid.uFlags = nifMsg | nifIcon | nifTip
 	nid.uCallbackMessage = wmTrayCallback
 	nid.hIcon = h.hIcon
-	tip, _ := windows.UTF16FromString("Lavisto Desktop Agent v2.0 (Ctrl+Shift+L)")
+	tip, _ := windows.UTF16FromString("Lavisto Desktop Agent (Win+C / Ctrl+Shift+L)")
 	copy(nid.szTip[:], tip)
 	procShellNotifyIconW.Call(nimAdd, uintptr(unsafe.Pointer(&nid)))
 }
@@ -546,23 +562,24 @@ func (h *WindowsHost) showTrayMenu() {
 
 	vis, _, _ := procIsWindowVisible.Call(h.hwnd)
 	if vis != 0 {
-		addItem(mfString, idTrayToggle, "Hide Lavisto  (Ctrl+Shift+L)")
+		addItem(mfString, idTrayToggle, "Hide Lavisto  (Win+C / Ctrl+Shift+L)")
 	} else {
-		addItem(mfString, idTrayToggle, "Show Lavisto  (Ctrl+Shift+L)")
+		addItem(mfString, idTrayToggle, "Show Lavisto  (Win+C / Ctrl+Shift+L)")
 	}
 	procAppendMenuW.Call(menu, mfSeparator, 0, 0)
 
-	floatFlags := uintptr(mfString)
-	miniFlags := uintptr(mfString)
-	studioFlags := uintptr(mfString)
+	floatFlags, miniFlags, dockFlags, studioFlags := uintptr(mfString), uintptr(mfString), uintptr(mfString), uintptr(mfString)
 	switch h.mode {
 	case "mini":
 		miniFlags |= mfChecked
+	case "docked":
+		dockFlags |= mfChecked
 	case "studio":
 		studioFlags |= mfChecked
 	default:
 		floatFlags |= mfChecked
 	}
+	addItem(dockFlags, idTrayDocked, "Copilot Side-Dock (Right Edge)")
 	addItem(floatFlags, idTrayFloating, "Floating Companion")
 	addItem(miniFlags, idTrayMini, "Mini Floating Bubble")
 	addItem(studioFlags, idTrayStudio, "Expanded Studio View")
@@ -614,10 +631,13 @@ func wndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 			mmi.PtMinTrackSize = point{X: 210, Y: 260}
 			return 0
 		case wmHotKey:
-			if wParam == hotkeyToggle {
+			switch wParam {
+			case hotkeyToggle, hotkeyCopilotC, hotkeyCopilotHw:
 				h.ToggleVisible()
-			} else if wParam == hotkeyMic && h.chromium != nil {
-				h.chromium.Eval(`window.__lavistoGlobalMicHotkey && window.__lavistoGlobalMicHotkey()`)
+			case hotkeyMic:
+				if h.chromium != nil {
+					h.chromium.Eval(`window.__lavistoGlobalMicHotkey && window.__lavistoGlobalMicHotkey()`)
+				}
 			}
 			return 0
 		case wmTrayCallback:
@@ -633,6 +653,12 @@ func wndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 			switch id {
 			case idTrayToggle:
 				h.ToggleVisible()
+			case idTrayDocked:
+				h.applyMode("docked")
+				_ = h.store.Update(func(c *AppConfig) { c.WindowMode = "docked" })
+				if h.chromium != nil {
+					h.chromium.Eval(`window.__lavistoSyncMode && window.__lavistoSyncMode("docked")`)
+				}
 			case idTrayFloating:
 				h.applyMode("floating")
 				_ = h.store.Update(func(c *AppConfig) { c.WindowMode = "floating" })
@@ -672,6 +698,8 @@ func wndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 		case wmDestroy:
 			procUnregisterHotKey.Call(hwnd, hotkeyToggle)
 			procUnregisterHotKey.Call(hwnd, hotkeyMic)
+			procUnregisterHotKey.Call(hwnd, hotkeyCopilotC)
+			procUnregisterHotKey.Call(hwnd, hotkeyCopilotHw)
 			h.removeTrayIcon()
 			procPostQuitMessage.Call(0)
 			return 0
@@ -720,7 +748,7 @@ func (h *WindowsHost) Run(appURL string) {
 
 	x, y, w, ht := h.positionForMode(h.mode)
 	exStyle := uintptr(wsExAppWindow)
-	if h.alwaysOnTop {
+	if h.alwaysOnTop || h.mode == "docked" {
 		exStyle |= wsExTopMost
 	}
 	initStyle := uintptr(wsOverlappedWindow | wsVisible)
@@ -754,8 +782,11 @@ func (h *WindowsHost) Run(appURL string) {
 	procShowWindow.Call(hwnd, swShow)
 	procUpdateWindow.Call(hwnd)
 	h.addTrayIcon()
-	procRegisterHotKey.Call(hwnd, hotkeyToggle, modControl|modShift, uintptr('L'))
-	procRegisterHotKey.Call(hwnd, hotkeyMic, modControl|modShift, vkSpace)
+	procRegisterHotKey.Call(hwnd, hotkeyToggle, modControl|modShift|modNoRepeat, uintptr('L'))
+	procRegisterHotKey.Call(hwnd, hotkeyMic, modControl|modShift|modNoRepeat, vkSpace)
+	if h.replaceCopilot {
+		h.registerCopilotHotkeys()
+	}
 
 	_ = os.Setenv("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "--autoplay-policy=no-user-gesture-required")
 
@@ -798,6 +829,159 @@ func (h *WindowsHost) Run(appURL string) {
 	}
 }
 
+func runHiddenCmd(name string, args ...string) {
+	cmd := exec.Command(name, args...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	_ = cmd.Run()
+}
+
+func (h *WindowsHost) GetCopilotStatus() map[string]any {
+	return map[string]any{
+		"enabled":              h.replaceCopilot,
+		"copilotHidden":        platformGetCopilotTakeover(),
+		"winCRegistered":       h.winCRegistered,
+		"copilotKeyRegistered": h.copilotKeyRegistered,
+	}
+}
+
+func (h *WindowsHost) SetCopilotTakeover(enable bool) (map[string]any, error) {
+	h.replaceCopilot = enable
+
+	// 1. Toggle Windows taskbar Copilot button (per-user, no admin required)
+	if k, _, err := registry.CreateKey(registry.CURRENT_USER, `Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced`, registry.SET_VALUE); err == nil {
+		if enable {
+			_ = k.SetDWordValue("ShowCopilotButton", 0)
+		} else {
+			_ = k.SetDWordValue("ShowCopilotButton", 1)
+		}
+		k.Close()
+	}
+
+	// 2. Toggle official per-user Windows Copilot policy key (reversible)
+	if k, _, err := registry.CreateKey(registry.CURRENT_USER, `Software\Policies\Microsoft\Windows\WindowsCopilot`, registry.SET_VALUE); err == nil {
+		if enable {
+			_ = k.SetDWordValue("TurnOffWindowsCopilot", 1)
+		} else {
+			_ = k.DeleteValue("TurnOffWindowsCopilot")
+		}
+		k.Close()
+	}
+
+	if enable {
+		// Gracefully close Microsoft Copilot app if currently running so Lavisto owns Win+C & Copilot key
+		runHiddenCmd("taskkill", "/F", "/IM", "Copilot.exe")
+		_ = platformSetAutoStart(true)
+	}
+
+	done := make(chan struct{})
+	h.dispatch(func() {
+		if enable {
+			h.registerCopilotHotkeys()
+		} else {
+			h.unregisterCopilotHotkeys()
+		}
+		close(done)
+	})
+	<-done
+
+	status := h.GetCopilotStatus()
+	status["ok"] = true
+	if enable {
+		status["message"] = "Lavisto has taken over Windows Copilot (Win+C / Copilot key now summon Lavisto, and Windows Copilot taskbar button is hidden)."
+	} else {
+		status["message"] = "Restored default Windows Copilot settings."
+	}
+	return status, nil
+}
+
+func platformGetCopilotTakeover() bool {
+	if k, err := registry.OpenKey(registry.CURRENT_USER, `Software\Policies\Microsoft\Windows\WindowsCopilot`, registry.QUERY_VALUE); err == nil {
+		defer k.Close()
+		if v, _, err := k.GetIntegerValue("TurnOffWindowsCopilot"); err == nil && v == 1 {
+			return true
+		}
+	}
+	return false
+}
+
+func sendWinCombo(vk uintptr) {
+	procKeybdEvent.Call(vkLWin, 0, 0, 0)
+	procKeybdEvent.Call(vk, 0, 0, 0)
+	procKeybdEvent.Call(vk, 0, keyeventfKeyUp, 0)
+	procKeybdEvent.Call(vkLWin, 0, keyeventfKeyUp, 0)
+}
+
+func setWindowsTheme(dark bool) error {
+	k, _, err := registry.CreateKey(registry.CURRENT_USER, `Software\Microsoft\Windows\CurrentVersion\Themes\Personalize`, registry.SET_VALUE)
+	if err != nil {
+		return err
+	}
+	defer k.Close()
+	var val uint32 = 1
+	if dark {
+		val = 0
+	}
+	_ = k.SetDWordValue("AppsUseLightTheme", val)
+	_ = k.SetDWordValue("SystemUsesLightTheme", val)
+	param, _ := windows.UTF16PtrFromString("ImmersiveColorSet")
+	var res uintptr
+	procSendMessageTimeoutW.Call(hwndBroadcast, wmSettingChange, 0, uintptr(unsafe.Pointer(param)), 2, 1000, uintptr(unsafe.Pointer(&res)))
+	return nil
+}
+
+func (h *WindowsHost) WindowsSystemControl(action string) error {
+	openURI := func(uri string) error {
+		verb, _ := windows.UTF16PtrFromString("open")
+		file, _ := windows.UTF16PtrFromString(uri)
+		r, _, _ := procShellExecuteW.Call(0, uintptr(unsafe.Pointer(verb)), uintptr(unsafe.Pointer(file)), 0, 0, swShow)
+		if r <= 32 {
+			return errors.New("Windows could not open " + uri)
+		}
+		return nil
+	}
+
+	switch strings.ToLower(strings.TrimSpace(action)) {
+	case "dark_mode":
+		return setWindowsTheme(true)
+	case "light_mode":
+		return setWindowsTheme(false)
+	case "lock_screen":
+		procLockWorkStation.Call()
+		return nil
+	case "show_desktop", "minimize_all":
+		sendWinCombo(uintptr('D'))
+		return nil
+	case "snap_left":
+		sendWinCombo(vkLeft)
+		return nil
+	case "snap_right":
+		sendWinCombo(vkRight)
+		return nil
+	case "quick_settings":
+		sendWinCombo(uintptr('A'))
+		return nil
+	case "notifications":
+		sendWinCombo(uintptr('N'))
+		return nil
+	case "snip_screenshot":
+		return openURI("ms-screenclip:")
+	case "open_wifi":
+		return openURI("ms-settings:network-wifi")
+	case "open_bluetooth":
+		return openURI("ms-settings:bluetooth")
+	case "open_display":
+		return openURI("ms-settings:display")
+	case "open_sound":
+		return openURI("ms-settings:sound")
+	case "open_windows_update":
+		return openURI("ms-settings:windowsupdate")
+	case "open_copilot_key_settings":
+		return openURI("ms-settings:personalization-textinput")
+	default:
+		return errors.New("unsupported Windows system action: " + action)
+	}
+}
+
 func (h *WindowsHost) GetActiveWindow() string {
 	fg, _, _ := procGetForegroundWindow.Call()
 	if fg == 0 {
@@ -816,10 +1000,7 @@ func (h *WindowsHost) IsMeetingActive() (bool, string) {
 	if title == "" {
 		return false, ""
 	}
-	meetings := []struct {
-		match string
-		label string
-	}{
+	meetings := []struct{ match, label string }{
 		{"zoom meeting", "Zoom"},
 		{"zoom workplace", "Zoom"},
 		{"microsoft teams", "Microsoft Teams"},
@@ -913,7 +1094,6 @@ func (h *WindowsHost) OpenTarget(target string, extraApproved []string) error {
 	lower := strings.ToLower(t)
 	home, _ := os.UserHomeDir()
 
-	// Friendly folder keywords
 	switch lower {
 	case "documents":
 		t = filepath.Join(home, "Documents")
@@ -928,31 +1108,22 @@ func (h *WindowsHost) OpenTarget(target string, extraApproved []string) error {
 	allowed := strings.HasPrefix(lower, "https://") ||
 		strings.HasPrefix(lower, "http://") ||
 		strings.HasPrefix(strings.ToLower(t), "ms-settings:") ||
+		strings.HasPrefix(strings.ToLower(t), "ms-screenclip:") ||
 		lower == "documents" || lower == "downloads" || lower == "desktop" ||
 		strings.HasPrefix(strings.ToLower(t), strings.ToLower(filepath.Join(home, "Documents", "Lavisto Notes")))
 
 	safeApps := map[string]string{
-		"notepad":      "notepad.exe",
-		"notepad.exe":  "notepad.exe",
-		"calc":         "calc.exe",
-		"calc.exe":     "calc.exe",
-		"explorer":     "explorer.exe",
-		"explorer.exe": "explorer.exe",
-		"mspaint":      "mspaint.exe",
-		"mspaint.exe":  "mspaint.exe",
-		"taskmgr":      "taskmgr.exe",
-		"chrome":       "chrome",
-		"msedge":       "msedge",
-		"edge":         "msedge",
-		"code":         "code",
-		"vscode":       "code",
-		"spotify":      "spotify",
-		"winword":      "winword",
-		"word":         "winword",
-		"excel":        "excel",
-		"powerpnt":     "powerpnt",
-		"powerpoint":   "powerpnt",
-		"discord":      "discord",
+		"notepad": "notepad.exe", "notepad.exe": "notepad.exe",
+		"calc": "calc.exe", "calc.exe": "calc.exe",
+		"explorer": "explorer.exe", "explorer.exe": "explorer.exe",
+		"mspaint": "mspaint.exe", "mspaint.exe": "mspaint.exe",
+		"taskmgr": "taskmgr.exe",
+		"chrome": "chrome", "msedge": "msedge", "edge": "msedge",
+		"code": "code", "vscode": "code",
+		"spotify": "spotify",
+		"winword": "winword", "word": "winword",
+		"excel": "excel", "powerpnt": "powerpnt", "powerpoint": "powerpnt",
+		"discord": "discord",
 	}
 	if mapped, ok := safeApps[lower]; ok {
 		t = mapped
@@ -967,7 +1138,7 @@ func (h *WindowsHost) OpenTarget(target string, extraApproved []string) error {
 		}
 	}
 	if !allowed {
-		return errors.New("target not in approved apps list (you can add custom apps in Studio → Desktop Settings)")
+		return errors.New("target not in approved apps list (you can add custom apps in Studio → Desktop)")
 	}
 	verb, _ := windows.UTF16PtrFromString("open")
 	file, _ := windows.UTF16PtrFromString(t)
@@ -1021,7 +1192,6 @@ func (h *WindowsHost) ReadClipboard() (string, error) {
 	}
 	defer procGlobalUnlock.Call(hMem)
 
-	// Read null-terminated UTF-16 string up to 16,000 chars
 	maxChars := 16000
 	src := unsafe.Slice((*uint16)(unsafe.Pointer(ptr)), maxChars)
 	length := 0

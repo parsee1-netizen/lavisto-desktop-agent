@@ -25,6 +25,7 @@ const els = {
   btnPin: document.getElementById("btn-pin"),
   btnMini: document.getElementById("btn-mode-mini"),
   btnFloating: document.getElementById("btn-mode-floating"),
+  btnDocked: document.getElementById("btn-mode-docked"),
   btnStudio: document.getElementById("btn-mode-studio"),
   btnHideTray: document.getElementById("btn-hide-tray"),
   btnQuit: document.getElementById("btn-quit"),
@@ -70,7 +71,11 @@ const els = {
   btnSaveTranscript: document.getElementById("btn-save-transcript"),
   btnClearTranscript: document.getElementById("btn-clear-transcript"),
 
-  // Studio Tab 4: Desktop, Devices & Updates
+  // Studio Tab 4: Desktop, Copilot Takeover, Devices & Updates
+  toggleCopilotTakeover: document.getElementById("toggle-copilot-takeover"),
+  copilotStatusPill: document.getElementById("copilot-status-pill"),
+  btnDockCopilot: document.getElementById("btn-dock-copilot"),
+  btnCopilotKeySettings: document.getElementById("btn-copilot-key-settings"),
   toggleTopMost: document.getElementById("toggle-topmost"),
   toggleFrameless: document.getElementById("toggle-frameless"),
   sliderOpacity: document.getElementById("slider-opacity"),
@@ -185,6 +190,7 @@ function syncModeUI(mode) {
   document.body.dataset.mode = mode;
   els.btnMini.classList.toggle("active", mode === "mini");
   els.btnFloating.classList.toggle("active", mode === "floating");
+  els.btnDocked.classList.toggle("active", mode === "docked");
   els.btnStudio.classList.toggle("active", mode === "studio");
   resizeCanvas();
 }
@@ -851,6 +857,11 @@ async function handleFunctionCall(ev) {
       showToolToast(`Media: ${action.replace("_", " ")}`);
       await api("/api/desktop/media", { method: "POST", body: JSON.stringify({ action }) });
       result = { ok: true, action };
+    } else if (name === "windows_system_control") {
+      const action = args?.action || "";
+      showToolToast(`Windows: ${action.replaceAll("_", " ")}`);
+      await api("/api/desktop/system", { method: "POST", body: JSON.stringify({ action }) });
+      result = { ok: true, action };
     } else if (name === "remember_fact") {
       const fact = args?.fact || "";
       const category = args?.category || "general";
@@ -1138,9 +1149,52 @@ async function setWindowMode(mode) {
 }
 els.btnMini.addEventListener("click", () => setWindowMode("mini"));
 els.btnFloating.addEventListener("click", () => setWindowMode("floating"));
+els.btnDocked.addEventListener("click", () => setWindowMode("docked"));
 els.btnStudio.addEventListener("click", () => setWindowMode("studio"));
 els.btnHideTray.addEventListener("click", () => api("/api/window/hide", { method: "POST" }).catch(() => {}));
 els.btnQuit.addEventListener("click", () => api("/api/window/quit", { method: "POST" }).catch(() => {}));
+
+function updateCopilotPill(st) {
+  if (!st || !st.enabled) {
+    els.copilotStatusPill.textContent = "Default Windows";
+    els.copilotStatusPill.style.color = "";
+    return;
+  }
+  const keys = [];
+  if (st.winCRegistered) keys.push("Win+C");
+  if (st.copilotKeyRegistered) keys.push("Copilot Key");
+  els.copilotStatusPill.textContent = keys.length ? `Active (${keys.join(" · ")})` : "Active (Copilot Hidden)";
+  els.copilotStatusPill.style.color = "#6ee7b7";
+}
+
+els.toggleCopilotTakeover.addEventListener("change", async () => {
+  const enabled = els.toggleCopilotTakeover.checked;
+  try {
+    const st = await api("/api/desktop/copilot", {
+      method: "POST",
+      body: JSON.stringify({ enabled }),
+    });
+    state.config.replaceCopilot = enabled;
+    updateCopilotPill(st);
+    if (enabled) {
+      els.toggleAutoStart.checked = true;
+      showToolToast("Lavisto took over Windows Copilot (Win+C / Copilot Key)!");
+    } else {
+      showToolToast("Restored default Windows Copilot");
+    }
+  } catch (err) {
+    els.toggleCopilotTakeover.checked = !enabled;
+    showError(err.message);
+  }
+});
+
+els.btnDockCopilot.addEventListener("click", () => setWindowMode("docked"));
+els.btnCopilotKeySettings.addEventListener("click", () => {
+  api("/api/desktop/system", {
+    method: "POST",
+    body: JSON.stringify({ action: "open_copilot_key_settings" }),
+  }).catch((e) => showError(e.message));
+});
 
 els.btnPin.addEventListener("click", async () => {
   const next = !state.config.alwaysOnTop;
@@ -1427,6 +1481,8 @@ async function boot() {
     els.toggleTopMost.checked = !!data.config.alwaysOnTop;
     els.btnPin.classList.toggle("active", !!data.config.alwaysOnTop);
     els.toggleFrameless.checked = data.config.framelessFloating !== false;
+    els.toggleCopilotTakeover.checked = !!data.config.replaceCopilot;
+    api("/api/desktop/copilot").then(updateCopilotPill).catch(() => {});
     els.sliderOpacity.value = String(data.config.opacity || 100);
     els.opacityVal.textContent = `${data.config.opacity || 100}%`;
     els.toggleAutoMute.checked = data.config.autoMuteMeetings !== false;

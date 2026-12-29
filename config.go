@@ -9,16 +9,17 @@ import (
 	"sync"
 )
 
-const AppVersion = "2.0.0"
+const AppVersion = "2.1.0"
 
 type AppConfig struct {
 	APIKey                string `json:"apiKey"`
 	AdvisorID             string `json:"advisorId"`
 	Voice                 string `json:"voice"`
 	Language              string `json:"language"`
-	WindowMode            string `json:"windowMode"` // "floating" | "mini" | "studio"
+	WindowMode            string `json:"windowMode"` // "floating" | "mini" | "docked" | "studio"
 	AlwaysOnTop           bool   `json:"alwaysOnTop"`
 	FramelessFloating     bool   `json:"framelessFloating"`
+	ReplaceCopilot        bool   `json:"replaceCopilot"`
 	Opacity               int    `json:"opacity"` // 45..100
 	AutoConnect           bool   `json:"autoConnect"`
 	CameraEnabled         bool   `json:"cameraEnabled"`
@@ -124,6 +125,9 @@ func (cs *ConfigStore) load() {
 		cs.config.HasCustomAvatar = false
 	}
 	cs.config.StartWithWindows = platformGetAutoStart()
+	if platformGetCopilotTakeover() {
+		cs.config.ReplaceCopilot = true
+	}
 }
 
 func (cs *ConfigStore) Get() AppConfig {

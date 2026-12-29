@@ -1,5 +1,5 @@
 {
-  "version": "2.0.0",
+  "version": "2.1.0",
   "downloadUrl": "https://github.com/parsee1-netizen/lavisto-desktop-agent/raw/main/Lavisto-Agent-Setup.exe",
-  "notes": "Borderless floating mode, opacity control, proactive vision, continuous screen watch, living memory, spoken reminders, voice notes, meeting auto-mute, push-to-talk, wake word, device picker, media controls, and transcript history."
+  "notes": "Windows Copilot Takeover (hides built-in Copilot, binds Win+C and hardware Copilot key Win+Shift+F23 to Lavisto), right-edge Copilot Side-Dock mode, and native Windows OS voice controls (Dark/Light mode, Window Snap, Lock Screen, Wi-Fi/Bluetooth/Display/Sound settings, Snipping Tool)."
 }
