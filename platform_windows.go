@@ -228,6 +228,12 @@ var (
 	procCreateEllipticRgn      = modGdi32.NewProc("CreateEllipticRgn")
 	procCreatePen              = modGdi32.NewProc("CreatePen")
 	procEllipse                = modGdi32.NewProc("Ellipse")
+	procRectangle              = modGdi32.NewProc("Rectangle")
+	procMoveToEx               = modGdi32.NewProc("MoveToEx")
+	procLineTo                 = modGdi32.NewProc("LineTo")
+	procSetBkMode              = modGdi32.NewProc("SetBkMode")
+	procSetTextColor           = modGdi32.NewProc("SetTextColor")
+	procTextOutW               = modGdi32.NewProc("TextOutW")
 	procGetStockObject         = modGdi32.NewProc("GetStockObject")
 
 	procDwmSetWindowAttribute = modDwmapi.NewProc("DwmSetWindowAttribute")
@@ -1801,5 +1807,251 @@ func (h *WindowsHost) ReplayWorkflowActions(wf LearnedWorkflow, stopCh <-chan st
 	}
 	return nil
 }
+
+// =========================================================================
+// Click-Through Transparent Canvas Tracing Guide Overlay (for Paint / Art Apps)
+// =========================================================================
+const guideClassName = "LavistoCanvasGuideOverlay"
+
+var (
+	guideOnce     sync.Once
+	guideMu       sync.Mutex
+	guideHwnd     uintptr
+	guideShapes   []GuideShape
+	guideBounds   ScreenBounds
+	guideStopCh   chan struct{}
+)
+
+func guideColorBGR(name string) uintptr {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "cyan", "blue":
+		return 0x00F8D038 // bright cyan in BGR
+	case "pink", "magenta":
+		return 0x00C86BFF // bright pink in BGR
+	case "green":
+		return 0x0099D334 // emerald green in BGR
+	default:
+		return 0x0052B4FF // warm golden amber in BGR
+	}
+}
+
+func guideWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
+	const wmPaint = 0x000F
+	if msg == wmPaint {
+		var ps paintStruct
+		hdc, _, _ := procBeginPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
+		if hdc != 0 {
+			guideMu.Lock()
+			shapes := make([]GuideShape, len(guideShapes))
+			copy(shapes, guideShapes)
+			b := guideBounds
+			guideMu.Unlock()
+
+			nullBrush, _, _ := procGetStockObject.Call(5) // NULL_BRUSH
+			oldBrush, _, _ := procSelectObject.Call(hdc, nullBrush)
+			procSetBkMode.Call(hdc, 1) // TRANSPARENT
+
+			fw := float64(b.Width)
+			fh := float64(b.Height)
+			minDim := fw
+			if fh < minDim {
+				minDim = fh
+			}
+
+			for _, sh := range shapes {
+				col := guideColorBGR(sh.Color)
+				// Dashed glowing pen (PS_DASH = 1) width 2
+				pen, _, _ := procCreatePen.Call(1, 2, col)
+				oldPen, _, _ := procSelectObject.Call(hdc, pen)
+				procSetTextColor.Call(hdc, col)
+
+				lx, ly := int(sh.X*fw), int(sh.Y*fh)
+				switch strings.ToLower(sh.Type) {
+				case "circle":
+					r := int(sh.Radius * minDim)
+					if r < 8 {
+						r = 24
+					}
+					procEllipse.Call(hdc, uintptr(lx-r), uintptr(ly-r), uintptr(lx+r), uintptr(ly+r))
+					ly = ly - r - 18
+				case "rect":
+					x2, y2 := int(sh.X2*fw), int(sh.Y2*fh)
+					procRectangle.Call(hdc, uintptr(lx), uintptr(ly), uintptr(x2), uintptr(y2))
+					ly = ly - 18
+				case "line":
+					x2, y2 := int(sh.X2*fw), int(sh.Y2*fh)
+					procMoveToEx.Call(hdc, uintptr(lx), uintptr(ly), 0)
+					procLineTo.Call(hdc, uintptr(x2), uintptr(y2))
+				case "polyline":
+					if len(sh.Points) >= 2 {
+						p0x, p0y := int(sh.Points[0].X*fw), int(sh.Points[0].Y*fh)
+						lx, ly = p0x, p0y-18
+						procMoveToEx.Call(hdc, uintptr(p0x), uintptr(p0y), 0)
+						for _, pt := range sh.Points[1:] {
+							procLineTo.Call(hdc, uintptr(int(pt.X*fw)), uintptr(int(pt.Y*fh)))
+						}
+					}
+				}
+				if sh.Label != "" {
+					if ly < 8 {
+						ly = 8
+					}
+					u16, _ := windows.UTF16FromString(sh.Label)
+					if len(u16) > 1 {
+						procTextOutW.Call(hdc, uintptr(lx), uintptr(ly), uintptr(unsafe.Pointer(&u16[0])), uintptr(len(u16)-1))
+					}
+				}
+				procSelectObject.Call(hdc, oldPen)
+				procDeleteObject.Call(pen)
+			}
+
+			procSelectObject.Call(hdc, oldBrush)
+			procEndPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
+		}
+		return 0
+	}
+	r, _, _ := procDefWindowProcW.Call(hwnd, msg, wParam, lParam)
+	return r
+}
+
+func (h *WindowsHost) ClearCanvasGuide() {
+	guideMu.Lock()
+	if guideStopCh != nil {
+		close(guideStopCh)
+		guideStopCh = nil
+	}
+	guideShapes = nil
+	hwnd := guideHwnd
+	guideMu.Unlock()
+	if hwnd != 0 {
+		procPostMessageW.Call(hwnd, wmClose, 0, 0)
+	}
+}
+
+func (h *WindowsHost) ShowCanvasGuide(shapes []GuideShape, bounds ScreenBounds, durationSec int) {
+	h.ClearCanvasGuide()
+	if len(shapes) == 0 || bounds.Width <= 0 || bounds.Height <= 0 {
+		return
+	}
+	if durationSec < 10 {
+		durationSec = 45
+	}
+	if durationSec > 180 {
+		durationSec = 180
+	}
+
+	stopCh := make(chan struct{})
+	guideMu.Lock()
+	guideShapes = shapes
+	guideBounds = bounds
+	guideStopCh = stopCh
+	guideMu.Unlock()
+
+	go func() {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+
+		hInst, _, _ := procGetModuleHandleW.Call(0)
+		clsPtr, _ := windows.UTF16PtrFromString(guideClassName)
+		blackBrush, _, _ := procCreateSolidBrush.Call(0x00000000)
+
+		guideOnce.Do(func() {
+			wc := wndClassExW{
+				cbSize:        uint32(unsafe.Sizeof(wndClassExW{})),
+				lpfnWndProc:   syscall.NewCallback(guideWndProc),
+				hInstance:     hInst,
+				hbrBackground: blackBrush,
+				lpszClassName: clsPtr,
+			}
+			procRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc)))
+		})
+
+		exStyle := uintptr(wsExLayered | wsExTransparent | wsExTopMost | wsExToolWindow)
+		hwnd, _, _ := procCreateWindowExW.Call(
+			exStyle,
+			uintptr(unsafe.Pointer(clsPtr)),
+			0,
+			wsPopup|wsVisible,
+			uintptr(bounds.Left), uintptr(bounds.Top), uintptr(bounds.Width), uintptr(bounds.Height),
+			0, 0, hInst, 0,
+		)
+		if hwnd == 0 {
+			return
+		}
+		guideMu.Lock()
+		guideHwnd = hwnd
+		guideMu.Unlock()
+
+		defer func() {
+			guideMu.Lock()
+			if guideHwnd == hwnd {
+				guideHwnd = 0
+			}
+			guideMu.Unlock()
+			procDestroyWindow.Call(hwnd)
+		}()
+
+		procSetLayeredWindowAttributes.Call(hwnd, 0x00000000, 230, lwaColorKey|lwaAlpha)
+		procShowWindow.Call(hwnd, 4) // SW_SHOWNOACTIVATE
+		procInvalidateRect.Call(hwnd, 0, 1)
+		procUpdateWindow.Call(hwnd)
+
+		timer := time.NewTimer(time.Duration(durationSec) * time.Second)
+		defer timer.Stop()
+
+		var m msgStruct
+		go func() {
+			select {
+			case <-stopCh:
+			case <-timer.C:
+			}
+			procPostMessageW.Call(hwnd, wmClose, 0, 0)
+		}()
+
+		for {
+			r, _, _ := procGetMessageW.Call(uintptr(unsafe.Pointer(&m)), hwnd, 0, 0)
+			if int32(r) <= 0 || m.Message == wmClose || m.Message == wmDestroy {
+				break
+			}
+			procTranslateMessage.Call(uintptr(unsafe.Pointer(&m)))
+			procDispatchMessageW.Call(uintptr(unsafe.Pointer(&m)))
+		}
+	}()
+}
+
+// DrawMouseStroke smoothly drags a brush stroke on the active canvas (ESC aborts immediately).
+func (h *WindowsHost) DrawMouseStroke(points []NormPoint, bounds ScreenBounds) error {
+	if len(points) < 2 {
+		return errors.New("need at least 2 points for a stroke")
+	}
+	toScreen := func(p NormPoint) (int, int) {
+		sx := bounds.Left + int(p.X*float64(bounds.Width))
+		sy := bounds.Top + int(p.Y*float64(bounds.Height))
+		return sx, sy
+	}
+
+	x0, y0 := toScreen(points[0])
+	procSetCursorPos.Call(uintptr(x0), uintptr(y0))
+	time.Sleep(120 * time.Millisecond)
+	procMouseEvent.Call(0x0002, 0, 0, 0, 0) // MOUSEEVENTF_LEFTDOWN
+	defer procMouseEvent.Call(0x0004, 0, 0, 0, 0) // Always release button safely
+
+	for i := 1; i < len(points); i++ {
+		ax, ay := toScreen(points[i-1])
+		bx, by := toScreen(points[i])
+		const steps = 16
+		for s := 1; s <= steps; s++ {
+			if isKeyDown(0x1B) {
+				return errors.New("stroke aborted with ESC")
+			}
+			nx := ax + (bx-ax)*s/steps
+			ny := ay + (by-ay)*s/steps
+			procSetCursorPos.Call(uintptr(nx), uintptr(ny))
+			time.Sleep(14 * time.Millisecond)
+		}
+	}
+	return nil
+}
+
 
 

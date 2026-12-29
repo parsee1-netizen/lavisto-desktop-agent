@@ -17,6 +17,8 @@ const els = {
   statusText: document.getElementById("status-text"),
 
   badgeLearning: document.getElementById("badge-learning"),
+  badgeCoachApp: document.getElementById("badge-coach-app"),
+  badgeClearGuide: document.getElementById("badge-clear-guide"),
   badgeKnownApp: document.getElementById("badge-known-app"),
   badgeScreenWatch: document.getElementById("badge-screen-watch"),
   badgeMeetingMute: document.getElementById("badge-meeting-mute"),
@@ -60,6 +62,7 @@ const els = {
   learnStepCounter: document.getElementById("learn-step-counter"),
   learnGoalInput: document.getElementById("learn-goal-input"),
   btnLearnStudio: document.getElementById("btn-learn-studio"),
+  toggleAutoCoach: document.getElementById("toggle-auto-coach"),
   toggleUiControl: document.getElementById("toggle-ui-control"),
   workflowList: document.getElementById("workflow-list"),
   memoryCount: document.getElementById("memory-count"),
@@ -160,6 +163,8 @@ const state = {
   reminderPollTimer: null,
   reconnectTimer: null,
   reconnectAttempt: 0,
+  coachedApps: new Set(),
+  activeCoachApp: null, // { key, label, isPaint }
   reminders: [],
 };
 
@@ -928,6 +933,69 @@ async function stopLearningFlow(titleOverride) {
   }
 }
 
+const COACHABLE_APPS = [
+  { match: ["mspaint", "paint 3d", "paintstudio"], key: "mspaint", label: "Paint", isPaint: true },
+  { match: ["photoshop"], key: "photoshop", label: "Photoshop", isPaint: true },
+  { match: ["krita"], key: "krita", label: "Krita", isPaint: true },
+  { match: ["gimp"], key: "gimp", label: "GIMP", isPaint: true },
+  { match: ["paintdotnet", "paint.net"], key: "paintdotnet", label: "Paint.NET", isPaint: true },
+  { match: ["illustrator"], key: "illustrator", label: "Illustrator", isPaint: true },
+  { match: ["blender"], key: "blender", label: "Blender", isPaint: false },
+  { match: ["figma"], key: "figma", label: "Figma", isPaint: false },
+  { match: ["canva"], key: "canva", label: "Canva", isPaint: false },
+  { match: ["excel"], key: "excel", label: "Excel", isPaint: false },
+  { match: ["powerpnt", "powerpoint"], key: "powerpnt", label: "PowerPoint", isPaint: false },
+  { match: ["winword", "microsoft word"], key: "winword", label: "Word", isPaint: false },
+  { match: ["audacity"], key: "audacity", label: "Audacity", isPaint: false },
+  { match: ["obs64", "obs32"], key: "obs", label: "OBS Studio", isPaint: false },
+  { match: ["capcut"], key: "capcut", label: "CapCut", isPaint: false },
+];
+
+function detectCoachableApp(activeApp, activeWindow) {
+  const appLow = (activeApp || "").toLowerCase();
+  const winLow = (activeWindow || "").toLowerCase();
+  if (!appLow && !winLow) return null;
+  if (appLow.includes("lavisto")) return null;
+  for (const item of COACHABLE_APPS) {
+    if (item.match.some((m) => appLow.includes(m) || winLow.includes(m))) {
+      return item;
+    }
+  }
+  // Catch Windows 11 Paint window titles ending in "- Paint"
+  if (winLow === "paint" || winLow.endsWith(" - paint") || winLow.endsWith("– paint")) {
+    return COACHABLE_APPS[0];
+  }
+  return null;
+}
+
+async function triggerAppCoach(coachOverride) {
+  const coach = coachOverride || state.activeCoachApp || { key: "mspaint", label: "Paint", isPaint: true };
+  if (!state.isLive || !state.session) {
+    await startLiveSession();
+  }
+  if (!state.session) return;
+  if (coach.isPaint && !state.screenWatch) {
+    state.screenWatch = true;
+    syncScreenWatchLoop();
+  } else {
+    try {
+      const shot = await api("/api/desktop/screenshot");
+      if (shot.data && state.session) {
+        await state.session.send({ event_type: "input.video.append", data: shot.data, mime_type: "image/jpeg" });
+      }
+    } catch {}
+  }
+  const prompt = coach.isPaint
+    ? `I just opened ${coach.label} and tapped Teach Me! Look at my screen and guide me step-by-step on how to paint. Ask what I want to paint (or offer 2 fun easy ideas like a sunset over mountains or a cute cat), use point_at_ui_element to spotlight Paint's brush/color/size tools as we go, and use draw_canvas_guide to project glowing click-through tracing lines right onto my Paint canvas so I can paint over them.`
+    : `I just opened ${coach.label} and tapped Teach Me! Look at my screen and offer to guide me step-by-step on what I'm trying to do, using point_at_ui_element to highlight buttons or menus on screen.`;
+  await state.session.send({
+    event_type: "input",
+    content: [{ type: "text", text: prompt }],
+    mode: "immediate",
+  });
+  showToolToast(`${coach.label} Coach active — watching your screen!`);
+}
+
 async function pollDesktopStatus() {
   try {
     const st = await api("/api/desktop/status");
@@ -944,6 +1012,35 @@ async function pollDesktopStatus() {
       els.badgeKnownApp.classList.remove("hidden");
     } else {
       els.badgeKnownApp.classList.add("hidden");
+    }
+
+    // 2b. Auto App & Paint Coach detection
+    const coach = detectCoachableApp(st.activeApp, st.activeWindow);
+    state.activeCoachApp = coach;
+    if (coach && !state.learningActive) {
+      els.badgeCoachApp.textContent = coach.isPaint
+        ? `PAINT COACH · ${coach.label.toUpperCase()}`
+        : `TEACH ME · ${coach.label.toUpperCase()}`;
+      els.badgeCoachApp.classList.remove("hidden");
+
+      if (
+        state.config?.autoAppCoach !== false &&
+        state.isLive &&
+        state.session &&
+        !state.coachedApps.has(coach.key)
+      ) {
+        state.coachedApps.add(coach.key);
+        const cue = coach.isPaint
+          ? `[APP OPENED: ${coach.label}]: The user just opened ${coach.label} on their Windows desktop! Warmly greet them in 1-2 short, upbeat sentences and offer to teach them how to paint step-by-step right now — mention you can spotlight Paint's brushes and colors and project glowing tracing guide lines directly onto their Paint canvas for whatever they want to paint.`
+          : `[APP OPENED: ${coach.label}]: The user just opened ${coach.label}. In one brief friendly sentence, let them know you noticed ${coach.label} is open and can guide them step-by-step on screen whenever they want.`;
+        state.session.send({
+          event_type: "input",
+          content: [{ type: "text", text: cue }],
+          mode: "queue",
+        }).catch(() => {});
+      }
+    } else {
+      els.badgeCoachApp.classList.add("hidden");
     }
 
     // 3. Auto-mute in meetings
@@ -1064,6 +1161,32 @@ async function handleFunctionCall(ev) {
       const dbl = !!args?.double_click;
       showToolToast(`Clicking: ${desc}`);
       const res = await api("/api/desktop/vision-click", { method: "POST", body: JSON.stringify({ description: desc, doubleClick: dbl }) });
+      result = res;
+    } else if (name === "draw_canvas_guide") {
+      const subject = args?.subject || "simple drawing";
+      const durationSec = Number(args?.duration_sec || 90);
+      showToolToast(`Projecting tracing guide: ${subject}...`);
+      const res = await api("/api/desktop/canvas-guide", {
+        method: "POST",
+        body: JSON.stringify({ subject, durationSec }),
+      });
+      if (res.shapeCount > 0) {
+        els.badgeClearGuide.classList.remove("hidden");
+        showToolToast(`Tracing guide on canvas (${res.shapeCount} shapes) — paint right over it!`);
+      }
+      result = res;
+    } else if (name === "clear_canvas_guide") {
+      await api("/api/desktop/canvas-guide/clear", { method: "POST" });
+      els.badgeClearGuide.classList.add("hidden");
+      showToolToast("Tracing guide cleared");
+      result = { ok: true };
+    } else if (name === "paint_demo_stroke") {
+      const points = Array.isArray(args?.points) ? args.points : [];
+      showToolToast("Demonstrating brush stroke (press ESC to stop)...");
+      const res = await api("/api/desktop/canvas-stroke", {
+        method: "POST",
+        body: JSON.stringify({ points }),
+      });
       result = res;
     } else {
       isError = true;
@@ -1371,7 +1494,24 @@ els.toggleUiControl.addEventListener("change", () => {
   const allowUIControl = els.toggleUiControl.checked;
   state.config.allowUIControl = allowUIControl;
   api("/api/config", { method: "POST", body: JSON.stringify({ allowUIControl }) }).catch(() => {});
-  showToolToast(allowUIControl ? "UI Replay enabled (press ESC anytime to stop)" : "UI Replay disabled (Voice Coaching only)");
+  showToolToast(allowUIControl ? "UI Replay & Demo Strokes enabled (ESC stops)" : "UI Control disabled (Voice & Tracing Guides only)");
+});
+
+els.toggleAutoCoach?.addEventListener("change", () => {
+  const autoAppCoach = els.toggleAutoCoach.checked;
+  state.config.autoAppCoach = autoAppCoach;
+  api("/api/config", { method: "POST", body: JSON.stringify({ autoAppCoach }) }).catch(() => {});
+  showToolToast(autoAppCoach ? "Auto Paint & App Coach ON" : "Auto Paint & App Coach paused");
+});
+
+els.badgeCoachApp?.addEventListener("click", () => {
+  triggerAppCoach().catch((err) => showError(err.message));
+});
+
+els.badgeClearGuide?.addEventListener("click", async () => {
+  await api("/api/desktop/canvas-guide/clear", { method: "POST" }).catch(() => {});
+  els.badgeClearGuide.classList.add("hidden");
+  showToolToast("Tracing guide cleared");
 });
 
 els.chatForm.addEventListener("submit", async (e) => {
@@ -1622,6 +1762,7 @@ els.btnSaveSettings.addEventListener("click", async () => {
       opacity: Number(els.sliderOpacity.value),
       autoMuteMeetings: els.toggleAutoMute.checked,
       autoConnect: els.toggleAutoConnect.checked,
+      autoAppCoach: els.toggleAutoCoach ? els.toggleAutoCoach.checked : true,
       cameraDeviceId: els.selectCamDevice.value,
       micDeviceId: els.selectMicDevice.value,
       speakerDeviceId: els.selectSpkDevice.value,
@@ -1715,7 +1856,7 @@ async function boot() {
   try {
     const data = await api("/api/config");
     state.config = data.config;
-    state.version = data.version || "2.0.0";
+    state.version = data.version || "2.4.0";
     state.advisors = data.advisors || [];
     state.hasApiKey = !!data.hasApiKey;
     state.maskedKey = data.maskedKey || "";
@@ -1735,6 +1876,7 @@ async function boot() {
     els.toggleFrameless.checked = data.config.framelessFloating !== false;
     els.toggleCopilotTakeover.checked = !!data.config.replaceCopilot;
     els.toggleUiControl.checked = !!data.config.allowUIControl;
+    if (els.toggleAutoCoach) els.toggleAutoCoach.checked = data.config.autoAppCoach !== false;
     api("/api/desktop/copilot").then(updateCopilotPill).catch(() => {});
     els.sliderOpacity.value = String(data.config.opacity || 100);
     els.opacityVal.textContent = `${data.config.opacity || 100}%`;

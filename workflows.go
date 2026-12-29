@@ -20,6 +20,23 @@ type ScreenBounds struct {
 	Height int
 }
 
+type NormPoint struct {
+	X float64 `json:"x"` // 0.0..1.0
+	Y float64 `json:"y"` // 0.0..1.0
+}
+
+type GuideShape struct {
+	Type   string      `json:"type"`             // "circle" | "line" | "rect" | "polyline" | "text"
+	X      float64     `json:"x,omitempty"`      // 0.0..1.0
+	Y      float64     `json:"y,omitempty"`      // 0.0..1.0
+	X2     float64     `json:"x2,omitempty"`     // 0.0..1.0
+	Y2     float64     `json:"y2,omitempty"`     // 0.0..1.0
+	Radius float64     `json:"radius,omitempty"` // 0.0..0.5 (fraction of min monitor dim)
+	Points []NormPoint `json:"points,omitempty"` // for polyline / freehand trace guide
+	Color  string      `json:"color,omitempty"`  // "gold" | "cyan" | "pink" | "green"
+	Label  string      `json:"label,omitempty"`  // optional step label drawn beside shape
+}
+
 type RecordedAction struct {
 	Index       int     `json:"index"`
 	Timestamp   string  `json:"timestamp"`
@@ -355,7 +372,7 @@ func distillWithGeminiHelium(apiKey string, client *http.Client, appName, goal s
 	}
 
 	reqBody := map[string]any{
-		"model":             "gemini-helium",
+		"model":             "gemini-3.5-flash-lite",
 		"store":             false,
 		"generation_config": map[string]any{"thinking_level": "minimal"},
 		"input":             inputs,
@@ -503,7 +520,7 @@ func LocateUIElementWithGeminiHelium(apiKey string, client *http.Client, screens
 	)
 
 	reqBody := map[string]any{
-		"model":             "gemini-helium",
+		"model":             "gemini-3.5-flash-lite",
 		"store":             false,
 		"generation_config": map[string]any{"thinking_level": "minimal"},
 		"input": []map[string]any{
@@ -563,4 +580,91 @@ func LocateUIElementWithGeminiHelium(apiKey string, client *http.Client, screens
 	}
 	return out, nil
 }
+
+type CanvasGuideResult struct {
+	Title       string       `json:"title"`
+	CanvasFound bool         `json:"canvasFound"`
+	Steps       []string     `json:"steps"`
+	Shapes      []GuideShape `json:"shapes"`
+}
+
+func GenerateCanvasGuideWithGeminiHelium(apiKey string, client *http.Client, screenshotB64, appName, subject string) (CanvasGuideResult, error) {
+	if strings.TrimSpace(apiKey) == "" {
+		return CanvasGuideResult{}, fmt.Errorf("Gemini API key is not configured")
+	}
+	prompt := fmt.Sprintf(
+		"You are an interactive visual drawing & app coach looking at the user's Windows screen (active app: %q).\n"+
+			"The user wants you to show them how to draw/paint: %q.\n"+
+			"1. Locate the exact blank drawing canvas area inside the screenshot (strictly avoid toolbars, ribbons, color palettes, and borders!).\n"+
+			"2. Create 3 to 9 simple, clear tracing guide shapes positioned strictly INSIDE that canvas area using normalized screen coordinates (0.0 to 1.0).\n"+
+			"3. Also provide 4 to 6 short, friendly step-by-step painting instructions (including which Paint tools & colors to pick).\n"+
+			"Return ONLY valid JSON matching:\n"+
+			"{\"title\": \"...\", \"canvasFound\": true, \"steps\": [\"Step 1...\", \"Step 2...\"], \"shapes\": ["+
+			"{\"type\": \"line\", \"x\": 0.25, \"y\": 0.62, \"x2\": 0.72, \"y2\": 0.62, \"color\": \"gold\", \"label\": \"1. Horizon\"},"+
+			"{\"type\": \"circle\", \"x\": 0.50, \"y\": 0.45, \"radius\": 0.08, \"color\": \"cyan\", \"label\": \"2. Sun\"},"+
+			"{\"type\": \"polyline\", \"points\": [{\"x\":0.25,\"y\":0.62},{\"x\":0.40,\"y\":0.42},{\"x\":0.55,\"y\":0.62}], \"color\": \"green\", \"label\": \"3. Mountain\"}"+
+			"]}\n"+
+			"Allowed shape types: circle, line, rect, polyline. Allowed colors: gold, cyan, pink, green.",
+		appName, subject,
+	)
+
+	reqBody := map[string]any{
+		"model":             "gemini-3.5-flash-lite",
+		"store":             false,
+		"generation_config": map[string]any{"thinking_level": "minimal"},
+		"input": []map[string]any{
+			{"type": "text", "text": prompt},
+			{"type": "image", "mime_type": "image/jpeg", "data": screenshotB64},
+		},
+	}
+	b, _ := json.Marshal(reqBody)
+	req, _ := http.NewRequest(http.MethodPost, "https://generativelanguage.googleapis.com/v1/interactions", bytes.NewReader(b))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("x-goog-api-key", apiKey)
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return CanvasGuideResult{}, err
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return CanvasGuideResult{}, fmt.Errorf("canvas guide generation failed (HTTP %d)", resp.StatusCode)
+	}
+
+	var parsed struct {
+		Steps []struct {
+			Type    string `json:"type"`
+			Content []struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			} `json:"content"`
+		} `json:"steps"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return CanvasGuideResult{}, err
+	}
+	var text strings.Builder
+	for _, st := range parsed.Steps {
+		if st.Type == "model_output" {
+			for _, c := range st.Content {
+				if c.Type == "text" {
+					text.WriteString(c.Text)
+				}
+			}
+		}
+	}
+	s := strings.TrimSpace(text.String())
+	if idx := strings.Index(s, "{"); idx >= 0 {
+		if end := strings.LastIndex(s, "}"); end > idx {
+			s = s[idx : end+1]
+		}
+	}
+	var out CanvasGuideResult
+	if err := json.Unmarshal([]byte(s), &out); err != nil {
+		return CanvasGuideResult{}, err
+	}
+	return out, nil
+}
+
 

@@ -304,6 +304,17 @@ html, body {
   color: #fecaca;
 }
 
+.clickable-badge {
+  pointer-events: auto;
+  cursor: pointer;
+  transition: transform 0.14s ease, filter 0.14s ease;
+}
+
+.clickable-badge:hover {
+  transform: scale(1.04);
+  filter: brightness(1.18);
+}
+
 /* Webcam PiP */
 .webcam-pip {
   position: absolute;

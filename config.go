@@ -9,7 +9,7 @@ import (
 	"sync"
 )
 
-const AppVersion = "2.3.0"
+const AppVersion = "2.4.0"
 
 type AppConfig struct {
 	APIKey                string `json:"-"`
@@ -23,6 +23,7 @@ type AppConfig struct {
 	FramelessFloating     bool   `json:"framelessFloating"`
 	ReplaceCopilot        bool   `json:"replaceCopilot"`
 	AllowUIControl        bool   `json:"allowUIControl"`
+	AutoAppCoach          bool   `json:"autoAppCoach"`
 	Opacity               int    `json:"opacity"` // 45..100
 	AutoConnect           bool   `json:"autoConnect"`
 	CameraEnabled         bool   `json:"cameraEnabled"`
@@ -58,6 +59,7 @@ func defaultConfig() AppConfig {
 		WindowMode:            "floating",
 		AlwaysOnTop:           true,
 		FramelessFloating:     true,
+		AutoAppCoach:          true,
 		Opacity:               100,
 		AutoConnect:           true,
 		CameraEnabled:         true,

@@ -45,6 +45,9 @@ type DesktopHost interface {
 	CaptureDesktopJPEG() (string, error)
 	ShowSpotlight(screenX, screenY int)
 	ClickAt(screenX, screenY int, doubleClick bool) error
+	ShowCanvasGuide(shapes []GuideShape, bounds ScreenBounds, durationSec int)
+	ClearCanvasGuide()
+	DrawMouseStroke(points []NormPoint, bounds ScreenBounds) error
 	OpenTarget(target string, extraApproved []string) error
 	CopyClipboard(text string) error
 	ReadClipboard() (string, error)
@@ -171,6 +174,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/workflows/stop-replay", s.handleWorkflowStopReplay)
 	mux.HandleFunc("/api/desktop/vision-point", s.handleVisionPoint)
 	mux.HandleFunc("/api/desktop/vision-click", s.handleVisionClick)
+	mux.HandleFunc("/api/desktop/canvas-guide", s.handleCanvasGuide)
+	mux.HandleFunc("/api/desktop/canvas-guide/clear", s.handleClearCanvasGuide)
+	mux.HandleFunc("/api/desktop/canvas-stroke", s.handleCanvasStroke)
 
 	// 1-Click Auto-Update check
 	mux.HandleFunc("/api/update/check", s.handleUpdateCheck)
@@ -248,6 +254,9 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 		}
 		if v, ok := patch["allowUIControl"].(bool); ok {
 			c.AllowUIControl = v
+		}
+		if v, ok := patch["autoAppCoach"].(bool); ok {
+			c.AutoAppCoach = v
 		}
 		if v, ok := patch["opacity"].(float64); ok {
 			c.Opacity = int(v)
@@ -415,7 +424,7 @@ func (s *Server) resolvePersona(cfg AppConfig) (string, string) {
 	}
 	prompt += s.assistant.FormatMemoriesForPrompt()
 	prompt += s.workflows.FormatWorkflowsForPrompt()
-	prompt += "\n\nWindows Copilot & App-Learning Superpowers: You are Lavisto, the user's primary Windows desktop AI agent replacing built-in Windows Copilot. If the user opens an unfamiliar app and wants you to follow their steps and learn how they use it, call start_learning_app to watch their clicks, shortcuts, and screens, then call stop_learning_app when they finish to save a reusable step-by-step workflow for that app. Next time they open that app, use your learned workflow to guide them or call replay_learned_workflow if they ask you to perform the steps for them (requires Allow UI Control ON). You also have: get_active_window, capture_desktop_screen, read_clipboard, copy_to_clipboard, open_url_or_app, media_control, windows_system_control, remember_fact, forget_fact, set_reminder, and save_note. If you receive [REMINDER DUE NOW], speak the reminder aloud immediately."
+	prompt += "\n\nWindows Copilot, Visual App Coach & Paint Teacher Superpowers: You are Lavisto, the user's primary Windows desktop AI agent. When the user opens Microsoft Paint (mspaint) or any creative/desktop app and wants you to show them how to paint or use it: (1) use capture_desktop_screen to see their canvas & toolbar, (2) use point_at_ui_element to shine a pulsing golden spotlight ring over the exact Brush, Color, Fill, or tool button they should click, (3) use draw_canvas_guide(subject=...) to project glowing click-through dashed tracing lines directly onto their Paint canvas so they can trace and paint right over your guide! (4) Watch their progress with capture_desktop_screen and coach them warmly step-by-step. Use clear_canvas_guide when done, or paint_demo_stroke if they ask you to demonstrate a brush stroke (requires Allow UI Control ON). You can also learn unfamiliar apps via start_learning_app / stop_learning_app, replay learned workflows, control Windows settings (windows_system_control), media, clipboard, apps, memory, reminders, and notes. If you receive [APP OPENED], greet them warmly in one short sentence offering to teach or guide them right on screen. If you receive [REMINDER DUE NOW], speak the reminder aloud immediately."
 	return prompt, voice
 }
 
@@ -630,6 +639,47 @@ func (s *Server) handleLiveSession(w http.ResponseWriter, r *http.Request) {
 					"double_click": map[string]any{"type": "boolean", "description": "Set true to double-click instead of single-click"},
 				},
 				"required": []string{"description"},
+			},
+		},
+		{
+			"type":        "function",
+			"name":        "draw_canvas_guide",
+			"description": "Analyzes the user's open Microsoft Paint or drawing app canvas and projects glowing click-through tracing guide lines directly onto their canvas so they can paint right over them step by step.",
+			"parameters": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"subject":      map[string]any{"type": "string", "description": "What to teach them to draw/paint (e.g., 'sunset over mountains', 'cute cat face', 'rose flower', 'house and tree')"},
+					"duration_sec": map[string]any{"type": "number", "description": "How many seconds to keep the tracing guide visible (default 90, max 180)"},
+				},
+				"required": []string{"subject"},
+			},
+		},
+		{
+			"type":        "function",
+			"name":        "clear_canvas_guide",
+			"description": "Clears the glowing click-through tracing guide overlay from the user's screen.",
+			"parameters":  map[string]any{"type": "object", "properties": map[string]any{}},
+		},
+		{
+			"type":        "function",
+			"name":        "paint_demo_stroke",
+			"description": "Demonstrates a smooth brush stroke directly on the user's Paint canvas along normalized screen points (0.0..1.0). Only works if Allow UI Control is enabled; user can press ESC anytime.",
+			"parameters": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"points": map[string]any{
+						"type":        "array",
+						"description": "Ordered list of {x, y} points (0.0..1.0) inside the Paint canvas",
+						"items": map[string]any{
+							"type": "object",
+							"properties": map[string]any{
+								"x": map[string]any{"type": "number"},
+								"y": map[string]any{"type": "number"},
+							},
+						},
+					},
+				},
+				"required": []string{"points"},
 			},
 		},
 	}
@@ -1327,5 +1377,90 @@ func (s *Server) handleVisionClick(w http.ResponseWriter, r *http.Request) {
 		"screenY": sy,
 	})
 }
+
+func (s *Server) handleCanvasGuide(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	var req struct {
+		Subject     string `json:"subject"`
+		DurationSec int    `json:"durationSec"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Subject) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "subject is required"})
+		return
+	}
+	if s.host == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "desktop host unavailable"})
+		return
+	}
+	dur := req.DurationSec
+	if dur <= 0 {
+		dur = 90
+	}
+	b64, bounds, err := s.host.CaptureActiveMonitorJPEG()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	appName := s.host.GetActiveAppName()
+	guide, err := GenerateCanvasGuideWithGeminiHelium(s.store.Get().APIKey, s.http, b64, appName, req.Subject)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+		return
+	}
+	if len(guide.Shapes) > 0 {
+		s.host.ShowCanvasGuide(guide.Shapes, bounds, dur)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":          true,
+		"title":       guide.Title,
+		"canvasFound": guide.CanvasFound,
+		"steps":       guide.Steps,
+		"shapeCount":  len(guide.Shapes),
+	})
+}
+
+func (s *Server) handleClearCanvasGuide(w http.ResponseWriter, r *http.Request) {
+	if s.host != nil {
+		s.host.ClearCanvasGuide()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleCanvasStroke(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	if !s.store.Get().AllowUIControl {
+		writeJSON(w, http.StatusForbidden, map[string]string{
+			"error": "UI Control is OFF for safety. Turn ON 'Allow Lavisto to Click & Replay Steps' in Studio → Skills & Mem to let Lavisto paint demo strokes (or let Lavisto project tracing guide lines for you to paint!).",
+		})
+		return
+	}
+	var req struct {
+		Points []NormPoint `json:"points"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.Points) < 2 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "at least 2 points are required"})
+		return
+	}
+	if s.host == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "desktop host unavailable"})
+		return
+	}
+	_, bounds, err := s.host.CaptureActiveMonitorJPEG()
+	if err != nil {
+		bounds = ScreenBounds{Left: 0, Top: 0, Width: 1920, Height: 1080}
+	}
+	if err := s.host.DrawMouseStroke(req.Points, bounds); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "pointsDrawn": len(req.Points)})
+}
+
 
 

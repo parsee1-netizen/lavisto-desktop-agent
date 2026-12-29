@@ -89,6 +89,8 @@
         <!-- Status Badges Top-Left -->
         <div class="live-badges" id="live-badges">
           <span id="badge-learning" class="mini-badge badge-red hidden">FOLLOWING STEPS · 0</span>
+          <button id="badge-coach-app" class="mini-badge badge-amber clickable-badge hidden" type="button" title="Click to have Lavisto teach you step-by-step right on screen"></button>
+          <button id="badge-clear-guide" class="mini-badge badge-blue clickable-badge hidden" type="button" title="Clear glowing canvas tracing guide">CLEAR GUIDE &times;</button>
           <span id="badge-known-app" class="mini-badge badge-green hidden"></span>
           <span id="badge-screen-watch" class="mini-badge badge-amber hidden">WATCHING SCREEN</span>
           <span id="badge-meeting-mute" class="mini-badge badge-violet hidden">MEETING AUTO-MUTE</span>
@@ -262,8 +264,15 @@
             </div>
             <label class="toggle-row">
               <span>
+                <strong>Auto Visual App &amp; Paint Coach</strong>
+                <small>Automatically offers to teach &amp; draw tracing guides when you open Paint or creative apps</small>
+              </span>
+              <input type="checkbox" id="toggle-auto-coach" checked />
+            </label>
+            <label class="toggle-row">
+              <span>
                 <strong>Allow Lavisto to Click &amp; Replay Steps</strong>
-                <small>Opt-in UI automation (press ESC anytime to stop)</small>
+                <small>Opt-in UI automation &amp; demo brush strokes (press ESC anytime to stop)</small>
               </span>
               <input type="checkbox" id="toggle-ui-control" />
             </label>

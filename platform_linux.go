@@ -121,6 +121,19 @@ func (h *LinuxDevHost) SetCopilotTakeover(enable bool) (map[string]any, error) {
 	return st, nil
 }
 
+func (h *LinuxDevHost) ShowCanvasGuide(shapes []GuideShape, bounds ScreenBounds, durationSec int) {
+	log.Printf("[dev] ShowCanvasGuide(%d shapes, %ds)", len(shapes), durationSec)
+}
+
+func (h *LinuxDevHost) ClearCanvasGuide() {
+	log.Printf("[dev] ClearCanvasGuide()")
+}
+
+func (h *LinuxDevHost) DrawMouseStroke(points []NormPoint, bounds ScreenBounds) error {
+	log.Printf("[dev] DrawMouseStroke(%d pts)", len(points))
+	return nil
+}
+
 func platformGetAutoStart() bool       { return false }
 func platformSetAutoStart(bool) error  { return nil }
 func platformGetCopilotTakeover() bool { return false }
