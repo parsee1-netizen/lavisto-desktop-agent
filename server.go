@@ -49,6 +49,7 @@ type DesktopHost interface {
 	ShowCanvasGuide(shapes []GuideShape, bounds ScreenBounds, durationSec int)
 	ClearCanvasGuide()
 	DrawMouseStroke(points []NormPoint, bounds ScreenBounds) error
+	TypeTextIntoActiveApp(text string, pressEnter bool) error
 	OpenTarget(target string, extraApproved []string) error
 	CopyClipboard(text string) error
 	ReadClipboard() (string, error)
@@ -178,6 +179,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/desktop/canvas-guide", s.handleCanvasGuide)
 	mux.HandleFunc("/api/desktop/canvas-guide/clear", s.handleClearCanvasGuide)
 	mux.HandleFunc("/api/desktop/canvas-stroke", s.handleCanvasStroke)
+	mux.HandleFunc("/api/desktop/type", s.handleTypeIntoApp)
+	mux.HandleFunc("/api/analyze-file", s.handleAnalyzeFile)
+	mux.HandleFunc("/api/briefing/due", s.handleBriefingDue)
+	mux.HandleFunc("/api/briefing/now", s.handleBriefingNow)
 
 	// 1-Click Auto-Update check
 	mux.HandleFunc("/api/update/check", s.handleUpdateCheck)
@@ -258,6 +263,15 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 		}
 		if v, ok := patch["autoAppCoach"].(bool); ok {
 			c.AutoAppCoach = v
+		}
+		if v, ok := patch["briefingEnabled"].(bool); ok {
+			c.BriefingEnabled = v
+		}
+		if v, ok := patch["briefingTime"].(string); ok && strings.TrimSpace(v) != "" {
+			c.BriefingTime = strings.TrimSpace(v)
+		}
+		if v, ok := patch["briefingTopics"].(string); ok {
+			c.BriefingTopics = strings.TrimSpace(v)
 		}
 		if v, ok := patch["opacity"].(float64); ok {
 			c.Opacity = int(v)
@@ -425,7 +439,7 @@ func (s *Server) resolvePersona(cfg AppConfig) (string, string) {
 	}
 	prompt += s.assistant.FormatMemoriesForPrompt()
 	prompt += s.workflows.FormatWorkflowsForPrompt()
-	prompt += "\n\nWindows Copilot, Visual App Coach & Paint Teacher Superpowers: You are Lavisto, the user's primary Windows desktop AI agent. When the user opens Microsoft Paint (mspaint) or any creative/desktop app and wants you to show them how to paint or use it: (1) use capture_desktop_screen to see their canvas & toolbar, (2) use point_at_ui_element to shine a pulsing golden spotlight ring over the exact Brush, Color, Fill, or tool button they should click, (3) use draw_canvas_guide(subject=...) to project glowing click-through dashed tracing lines directly onto their Paint canvas so they can trace and paint right over your guide! (4) Watch their progress with capture_desktop_screen and coach them warmly step-by-step. Use clear_canvas_guide when done, or paint_demo_stroke if they ask you to demonstrate a brush stroke (requires Allow UI Control ON). You can also learn unfamiliar apps via start_learning_app / stop_learning_app, replay learned workflows, control Windows settings (windows_system_control), media, clipboard, apps, memory, reminders, and notes. If you receive [APP OPENED], greet them warmly in one short sentence offering to teach or guide them right on screen. If you receive [REMINDER DUE NOW], speak the reminder aloud immediately."
+	prompt += "\n\nWindows Copilot, Visual App Coach & Paint Teacher Superpowers: You are Lavisto, the user's primary Windows desktop AI agent. When the user opens Microsoft Paint (mspaint) or any creative/desktop app and wants you to show them how to paint or use it: (1) use capture_desktop_screen to see their canvas & toolbar, (2) use point_at_ui_element to shine a pulsing golden spotlight ring over the exact Brush, Color, Fill, or tool button they should click, (3) use draw_canvas_guide(subject=...) to project glowing click-through dashed tracing lines directly onto their Paint canvas so they can trace and paint right over your guide! (4) Watch their progress with capture_desktop_screen and coach them warmly step-by-step. Use clear_canvas_guide when done, or paint_demo_stroke if they ask you to demonstrate a brush stroke (requires Allow UI Control ON). You can also type/dictate directly into their active Windows app using type_into_active_app (requires Allow UI Control ON — otherwise offer to copy_to_clipboard!), give a spoken Daily Morning Briefing anytime via trigger_daily_briefing (using google_search for fresh weather/news plus their memories/reminders/notes), learn unfamiliar apps via start_learning_app / stop_learning_app, replay learned workflows, control Windows settings (windows_system_control), media, clipboard, apps, memory, reminders, and notes. If you receive [DROPPED FILE ANALYZED], summarize the file warmly in 2-3 sentences and invite any follow-up questions. If you receive [DAILY MORNING BRIEFING], greet them warmly and deliver a crisp, energizing 30-45 second spoken morning briefing using google_search for requested topics plus their reminders/memories. If you receive [APP OPENED], greet them warmly in one short sentence offering to teach or guide them right on screen. If you receive [REMINDER DUE NOW], speak the reminder aloud immediately."
 	return prompt, voice
 }
 
@@ -697,6 +711,25 @@ func (s *Server) handleLiveSession(w http.ResponseWriter, r *http.Request) {
 				},
 				"required": []string{"points"},
 			},
+		},
+		{
+			"type":        "function",
+			"name":        "type_into_active_app",
+			"description": "Types dictated text (English, Persian, Arabic, any Unicode) directly into the user's active Windows app (Word, Notepad, Gmail, WhatsApp, VS Code, etc.). Requires Allow UI Control ON; user can press ESC anytime to stop.",
+			"parameters": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"text":        map[string]any{"type": "string", "description": "The exact text to type into the active app"},
+					"press_enter": map[string]any{"type": "boolean", "description": "Set true to press Enter at the end (e.g. to send a chat message or newline)"},
+				},
+				"required": []string{"text"},
+			},
+		},
+		{
+			"type":        "function",
+			"name":        "trigger_daily_briefing",
+			"description": "Gathers the user's configured briefing topics, Living Memories, active Reminders, and recent Voice Notes so you can deliver a warm, spoken Daily Morning Briefing.",
+			"parameters":  map[string]any{"type": "object", "properties": map[string]any{}},
 		},
 	}
 
@@ -1496,6 +1529,145 @@ func (s *Server) handleCanvasStroke(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "pointsDrawn": len(req.Points)})
+}
+
+func (s *Server) handleTypeIntoApp(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	if !s.store.Get().AllowUIControl {
+		writeJSON(w, http.StatusForbidden, map[string]string{
+			"error": "UI Control is OFF for safety. Turn ON 'Allow Lavisto to Click, Type & Replay' in Studio → Skills & Mem to type directly into apps (or ask me to copy it to your clipboard instead).",
+		})
+		return
+	}
+	var req struct {
+		Text       string `json:"text"`
+		PressEnter bool   `json:"pressEnter"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || (req.Text == "" && !req.PressEnter) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "text is required"})
+		return
+	}
+	if s.host == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "desktop host unavailable"})
+		return
+	}
+	if err := s.host.TypeTextIntoActiveApp(req.Text, req.PressEnter); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "charsTyped": len([]rune(req.Text))})
+}
+
+func (s *Server) handleAnalyzeFile(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	var req struct {
+		Filename    string `json:"filename"`
+		MimeType    string `json:"mimeType"`
+		DataBase64  string `json:"dataBase64"`
+		TextContent string `json:"textContent"`
+		Question    string `json:"question"`
+	}
+	// Allow up to 18 MB JSON payload (~12 MB PDF base64)
+	if err := json.NewDecoder(io.LimitReader(r.Body, 18<<20)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "file too large or invalid JSON (max ~12 MB)"})
+		return
+	}
+	if strings.TrimSpace(req.Filename) == "" {
+		req.Filename = "dropped-file"
+	}
+	res, err := AnalyzeDroppedFileWithGemini(
+		s.store.Get().APIKey,
+		s.http,
+		req.Filename,
+		req.MimeType,
+		req.DataBase64,
+		req.TextContent,
+		req.Question,
+	)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "result": res})
+}
+
+func (s *Server) buildBriefingPayload(cfg AppConfig) map[string]any {
+	topics := strings.TrimSpace(cfg.BriefingTopics)
+	if topics == "" {
+		topics = "today's weather, top headlines, and my reminders"
+	}
+	mems := s.assistant.ListMemories()
+	memLines := make([]string, 0, len(mems))
+	for i, m := range mems {
+		if i >= 12 {
+			break
+		}
+		memLines = append(memLines, m.Fact)
+	}
+	rems := s.assistant.ListReminders()
+	remLines := make([]string, 0, len(rems))
+	for _, r := range rems {
+		remLines = append(remLines, r.Message)
+	}
+	notes := s.assistant.ListNotes()
+	noteLines := make([]string, 0, 5)
+	for i, n := range notes {
+		if i >= 5 {
+			break
+		}
+		noteLines = append(noteLines, n.Title)
+	}
+	return map[string]any{
+		"ok":        true,
+		"date":      time.Now().Format("Monday, January 2, 2006"),
+		"time":      time.Now().Format("3:04 PM"),
+		"topics":    topics,
+		"memories":  memLines,
+		"reminders": remLines,
+		"notes":     noteLines,
+	}
+}
+
+func (s *Server) handleBriefingDue(w http.ResponseWriter, r *http.Request) {
+	cfg := s.store.Get()
+	if !cfg.BriefingEnabled {
+		writeJSON(w, http.StatusOK, map[string]any{"due": false})
+		return
+	}
+	target := strings.TrimSpace(cfg.BriefingTime)
+	if len(target) != 5 {
+		target = "09:00"
+	}
+	now := time.Now()
+	today := now.Format("2006-01-02")
+	curHHMM := now.Format("15:04")
+	if cfg.LastBriefingDate == today || curHHMM < target {
+		writeJSON(w, http.StatusOK, map[string]any{"due": false})
+		return
+	}
+	_ = s.store.Update(func(c *AppConfig) {
+		c.LastBriefingDate = today
+	})
+	payload := s.buildBriefingPayload(cfg)
+	payload["due"] = true
+	writeJSON(w, http.StatusOK, payload)
+}
+
+func (s *Server) handleBriefingNow(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	cfg := s.store.Get()
+	payload := s.buildBriefingPayload(cfg)
+	payload["due"] = true
+	writeJSON(w, http.StatusOK, payload)
 }
 
 

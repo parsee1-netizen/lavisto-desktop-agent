@@ -1,5 +1,5 @@
 {
-  "version": "2.4.1",
+  "version": "2.5.0",
   "downloadUrl": "https://github.com/parsee1-netizen/lavisto-desktop-agent/raw/main/Lavisto-Agent-Setup.exe",
-  "notes": "Critical stability & bugfix release: fixes UI startup crash from missing Docked Mode button, restores windows_system_control Live tool, upgrades Paint canvas guide to crisp high-contrast thick dashed lines with readable label pills, preserves Paint/app focus when clicking Lavisto, fixes Mini Orb circular sizing, fixes Copilot chip buttons, and eliminates GDI/clipboard leaks."
+  "notes": "Hands-Free Voice Typing into any Windows app (full Unicode for English, Persian, Arabic, etc.), Drag-and-Drop PDF/Image/Document Q&A (drop any file onto Lavisto for instant spoken summaries & follow-up Q&A), and Scheduled Daily Morning Voice Briefings."
 }

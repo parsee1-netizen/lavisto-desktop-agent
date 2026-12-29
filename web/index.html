@@ -10,6 +10,15 @@
 <body data-mode="floating">
   <audio id="remote-audio" autoplay playsinline></audio>
 
+  <!-- Full-window Drag & Drop File Q&A Overlay -->
+  <div id="drop-overlay" class="drop-overlay hidden" aria-hidden="true">
+    <div class="drop-overlay-card">
+      <svg viewBox="0 0 24 24" width="34" height="34" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+      <strong>Drop PDF, Image, Code, or Document</strong>
+      <span>Lavisto will read it immediately and answer your questions live</span>
+    </div>
+  </div>
+
   <!-- First-run / API Key Setup Modal -->
   <div id="setup-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="setup-title">
     <div class="modal-card">
@@ -94,6 +103,7 @@
           <span id="badge-learning" class="mini-badge badge-red hidden">FOLLOWING STEPS · 0</span>
           <button id="badge-coach-app" class="mini-badge badge-amber clickable-badge hidden" type="button" title="Click to have Lavisto teach you step-by-step right on screen"></button>
           <button id="badge-clear-guide" class="mini-badge badge-blue clickable-badge hidden" type="button" title="Clear glowing canvas tracing guide">CLEAR GUIDE &times;</button>
+          <button id="badge-dropped-file" class="mini-badge badge-violet clickable-badge hidden" type="button" title="Click to clear attached file context"></button>
           <span id="badge-known-app" class="mini-badge badge-green hidden"></span>
           <span id="badge-screen-watch" class="mini-badge badge-amber hidden">WATCHING SCREEN</span>
           <span id="badge-meeting-mute" class="mini-badge badge-violet hidden">MEETING AUTO-MUTE</span>
@@ -158,7 +168,11 @@
         </div>
 
         <form id="chat-form" class="chat-bar">
-          <input id="chat-input" type="text" placeholder="Type to talk or interrupt live..." autocomplete="off" />
+          <input id="file-attach-input" type="file" accept=".pdf,.txt,.md,.csv,.json,.js,.ts,.py,.go,.html,.css,.xml,.yaml,.yml,.log,image/*" hidden />
+          <button id="btn-attach" type="button" class="attach-btn" title="Attach or drop any PDF, image, or document for live Q&amp;A">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+          </button>
+          <input id="chat-input" type="text" placeholder="Type, drop a PDF/image, or speak live..." autocomplete="off" />
           <button type="submit" class="send-btn" title="Send message">
             <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
           </button>
@@ -274,12 +288,30 @@
             </label>
             <label class="toggle-row">
               <span>
-                <strong>Allow Lavisto to Click &amp; Replay Steps</strong>
-                <small>Opt-in UI automation &amp; demo brush strokes (press ESC anytime to stop)</small>
+                <strong>Allow Lavisto to Click, Type &amp; Replay</strong>
+                <small>Opt-in voice typing into apps, replay &amp; demo brush strokes (ESC stops)</small>
               </span>
               <input type="checkbox" id="toggle-ui-control" />
             </label>
             <div class="item-list" id="workflow-list"></div>
+          </div>
+
+          <div class="studio-section">
+            <div class="section-head">
+              <h3>Daily Morning Voice Briefing</h3>
+              <button id="btn-briefing-now" class="upload-pill" type="button">Brief Me Now</button>
+            </div>
+            <label class="toggle-row">
+              <span>
+                <strong>Scheduled Daily Briefing</strong>
+                <small>Speaks your weather, headlines, reminders &amp; memories once per day</small>
+              </span>
+              <input type="checkbox" id="toggle-briefing" />
+            </label>
+            <div class="input-row">
+              <input id="input-briefing-time" type="time" value="09:00" style="width:110px;flex:none;" title="Daily briefing time" />
+              <input id="input-briefing-topics" type="text" placeholder="weather, top headlines, my reminders..." />
+            </div>
           </div>
 
           <div class="studio-section">
@@ -435,7 +467,7 @@
               <button id="btn-change-key" class="btn-ghost" type="button">Change Key</button>
             </div>
             <div class="key-status-row">
-              <span id="version-text" class="muted">Lavisto Desktop Agent v2.4.1</span>
+              <span id="version-text" class="muted">Lavisto Desktop Agent v2.5.0</span>
               <button id="btn-check-update" class="btn-ghost" type="button">Check Updates</button>
             </div>
           </div>

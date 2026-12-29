@@ -134,6 +134,11 @@ func (h *LinuxDevHost) DrawMouseStroke(points []NormPoint, bounds ScreenBounds) 
 	return nil
 }
 
+func (h *LinuxDevHost) TypeTextIntoActiveApp(text string, pressEnter bool) error {
+	log.Printf("[dev] TypeTextIntoActiveApp(%d chars, enter=%v)", len(text), pressEnter)
+	return nil
+}
+
 func platformGetAutoStart() bool       { return false }
 func platformSetAutoStart(bool) error  { return nil }
 func platformGetCopilotTakeover() bool { return false }

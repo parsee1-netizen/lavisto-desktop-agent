@@ -9,7 +9,7 @@ import (
 	"sync"
 )
 
-const AppVersion = "2.4.1"
+const AppVersion = "2.5.0"
 
 type AppConfig struct {
 	APIKey                string `json:"-"`
@@ -24,7 +24,11 @@ type AppConfig struct {
 	ReplaceCopilot        bool   `json:"replaceCopilot"`
 	AllowUIControl        bool   `json:"allowUIControl"`
 	AutoAppCoach          bool   `json:"autoAppCoach"`
-	Opacity               int    `json:"opacity"` // 45..100
+	BriefingEnabled       bool   `json:"briefingEnabled"`
+	BriefingTime          string `json:"briefingTime"`     // "HH:MM" 24h local time
+	BriefingTopics        string `json:"briefingTopics"`   // e.g. "weather, top tech news, my tasks"
+	LastBriefingDate      string `json:"lastBriefingDate"` // "YYYY-MM-DD"
+	Opacity               int    `json:"opacity"`          // 45..100
 	AutoConnect           bool   `json:"autoConnect"`
 	CameraEnabled         bool   `json:"cameraEnabled"`
 	MicEnabled            bool   `json:"micEnabled"`
@@ -60,6 +64,10 @@ func defaultConfig() AppConfig {
 		AlwaysOnTop:           true,
 		FramelessFloating:     true,
 		AutoAppCoach:          true,
+		BriefingEnabled:       false,
+		BriefingTime:          "09:00",
+		BriefingTopics:        "today's weather, top headlines, and my reminders",
+		LastBriefingDate:      "",
 		Opacity:               100,
 		AutoConnect:           true,
 		CameraEnabled:         true,

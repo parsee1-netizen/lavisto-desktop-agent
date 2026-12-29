@@ -19,11 +19,13 @@ const els = {
   badgeLearning: document.getElementById("badge-learning"),
   badgeCoachApp: document.getElementById("badge-coach-app"),
   badgeClearGuide: document.getElementById("badge-clear-guide"),
+  badgeDroppedFile: document.getElementById("badge-dropped-file"),
   badgeKnownApp: document.getElementById("badge-known-app"),
   badgeScreenWatch: document.getElementById("badge-screen-watch"),
   badgeMeetingMute: document.getElementById("badge-meeting-mute"),
   badgePtt: document.getElementById("badge-ptt"),
   badgeReminder: document.getElementById("badge-reminder"),
+  dropOverlay: document.getElementById("drop-overlay"),
 
   dragHandle: document.getElementById("drag-handle"),
   btnPin: document.getElementById("btn-pin"),
@@ -47,6 +49,8 @@ const els = {
 
   chatForm: document.getElementById("chat-form"),
   chatInput: document.getElementById("chat-input"),
+  btnAttach: document.getElementById("btn-attach"),
+  fileAttachInput: document.getElementById("file-attach-input"),
 
   // Studio Tab 1: Companion
   advisorGrid: document.getElementById("advisor-grid"),
@@ -58,13 +62,17 @@ const els = {
   inputWakeword: document.getElementById("input-wakeword"),
   customPrompt: document.getElementById("custom-prompt"),
 
-  // Studio Tab 2: Learned Skills, Memory, Reminders & Notes
+  // Studio Tab 2: Learned Skills, Briefing, Memory, Reminders & Notes
   learnStepCounter: document.getElementById("learn-step-counter"),
   learnGoalInput: document.getElementById("learn-goal-input"),
   btnLearnStudio: document.getElementById("btn-learn-studio"),
   toggleAutoCoach: document.getElementById("toggle-auto-coach"),
   toggleUiControl: document.getElementById("toggle-ui-control"),
   workflowList: document.getElementById("workflow-list"),
+  toggleBriefing: document.getElementById("toggle-briefing"),
+  inputBriefingTime: document.getElementById("input-briefing-time"),
+  inputBriefingTopics: document.getElementById("input-briefing-topics"),
+  btnBriefingNow: document.getElementById("btn-briefing-now"),
   memoryCount: document.getElementById("memory-count"),
   memoryForm: document.getElementById("memory-form"),
   memoryInput: document.getElementById("memory-input"),
@@ -790,24 +798,54 @@ function playGentleChime() {
   } catch {}
 }
 
+async function triggerMorningBriefing(payload) {
+  playGentleChime();
+  showToolToast("Starting your Daily Morning Voice Briefing...");
+  if (!state.isLive || !state.session) {
+    await startLiveSession();
+  }
+  const p = payload || (await api("/api/briefing/now", { method: "POST" }));
+  const mems = (p.memories || []).length ? `Living Memories: ${p.memories.join(" | ")}. ` : "";
+  const rems = (p.reminders || []).length ? `Active Reminders: ${p.reminders.join(" | ")}. ` : "No pending reminders. ";
+  const notes = (p.notes || []).length ? `Recent Notes: ${p.notes.join(", ")}. ` : "";
+  const prompt = `[DAILY MORNING BRIEFING — ${p.date || "Today"}, ${p.time || ""}]: Greet the user warmly and deliver a crisp, energizing 30-45 second spoken morning briefing. Requested topics (use google_search for fresh live facts if relevant): ${p.topics || "weather and top headlines"}. ${mems}${rems}${notes}End by asking how you can help them kick off their day.`;
+  if (state.isLive && state.session) {
+    await state.session.send({
+      event_type: "input",
+      content: [{ type: "text", text: prompt }],
+      mode: "immediate",
+    });
+  } else if ("speechSynthesis" in window) {
+    const u = new SpeechSynthesisUtterance(`Good morning! Here is your briefing for ${p.date || "today"}. ${rems}`);
+    window.speechSynthesis.speak(u);
+  }
+}
+
 async function pollDueReminders() {
   try {
     const data = await api("/api/reminders/due");
     const due = data.due || [];
-    if (!due.length) return;
-    loadRemindersUI();
-    for (const rem of due) {
-      playGentleChime();
-      showToolToast(`Reminder: ${rem.message}`);
-      if (state.isLive && state.session) {
-        await state.session.send({
-          event_type: "input",
-          content: [{ type: "text", text: `[REMINDER DUE NOW]: Please speak this reminder aloud to the user warmly and concisely right now: "${rem.message}"` }],
-          mode: "immediate",
-        });
-      } else if ("speechSynthesis" in window) {
-        const u = new SpeechSynthesisUtterance(`Reminder: ${rem.message}`);
-        window.speechSynthesis.speak(u);
+    if (due.length) {
+      loadRemindersUI();
+      for (const rem of due) {
+        playGentleChime();
+        showToolToast(`Reminder: ${rem.message}`);
+        if (state.isLive && state.session) {
+          await state.session.send({
+            event_type: "input",
+            content: [{ type: "text", text: `[REMINDER DUE NOW]: Please speak this reminder aloud to the user warmly and concisely right now: "${rem.message}"` }],
+            mode: "immediate",
+          });
+        } else if ("speechSynthesis" in window) {
+          const u = new SpeechSynthesisUtterance(`Reminder: ${rem.message}`);
+          window.speechSynthesis.speak(u);
+        }
+      }
+    }
+    if (state.config?.briefingEnabled) {
+      const br = await api("/api/briefing/due");
+      if (br && br.due) {
+        await triggerMorningBriefing(br);
       }
     }
   } catch {}
@@ -1188,6 +1226,19 @@ async function handleFunctionCall(ev) {
         body: JSON.stringify({ points }),
       });
       result = res;
+    } else if (name === "type_into_active_app") {
+      const text = args?.text || "";
+      const pressEnter = !!args?.press_enter;
+      showToolToast("Voice typing into your active app (ESC to stop)...");
+      const res = await api("/api/desktop/type", {
+        method: "POST",
+        body: JSON.stringify({ text, pressEnter }),
+      });
+      result = res;
+    } else if (name === "trigger_daily_briefing") {
+      showToolToast("Preparing your Daily Morning Briefing...");
+      const res = await api("/api/briefing/now", { method: "POST" });
+      result = res;
     } else {
       isError = true;
       result = { error: `Unknown tool: ${name}` };
@@ -1514,6 +1565,170 @@ els.badgeClearGuide?.addEventListener("click", async () => {
   showToolToast("Tracing guide cleared");
 });
 
+els.badgeDroppedFile?.addEventListener("click", () => {
+  state.droppedFile = null;
+  els.badgeDroppedFile.classList.add("hidden");
+  showToolToast("Cleared attached file context");
+});
+
+function readFileAsBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const s = String(reader.result || "");
+      const idx = s.indexOf(",");
+      resolve(idx >= 0 ? s.slice(idx + 1) : s);
+    };
+    reader.onerror = () => reject(new Error("Could not read file"));
+    reader.readAsDataURL(file);
+  });
+}
+
+function resizeImageToJpegBase64(file, maxSide = 1280) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        const c = document.createElement("canvas");
+        const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
+        c.width = Math.max(1, Math.round(img.width * scale));
+        c.height = Math.max(1, Math.round(img.height * scale));
+        c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+        const dataUrl = c.toDataURL("image/jpeg", 0.85);
+        resolve(dataUrl.slice(dataUrl.indexOf(",") + 1));
+      };
+      img.onerror = () => reject(new Error("Could not decode image"));
+      img.src = reader.result;
+    };
+    reader.onerror = () => reject(new Error("Could not read image"));
+    reader.readAsDataURL(file);
+  });
+}
+
+async function handleDroppedFile(file) {
+  if (!file) return;
+  if (file.size > 12 * 1024 * 1024) {
+    showError("File is larger than 12 MB. Please drop a smaller PDF, image, or document.");
+    return;
+  }
+  showError("");
+  showToolToast(`Reading ${file.name} with Gemini...`);
+  try {
+    const name = file.name || "file";
+    const lowName = name.toLowerCase();
+    let mimeType = file.type || "";
+    let dataBase64 = "";
+    let textContent = "";
+
+    if (mimeType.startsWith("image/") || /\.(png|jpe?g|webp|gif|bmp)$/.test(lowName)) {
+      mimeType = "image/jpeg";
+      dataBase64 = await resizeImageToJpegBase64(file, 1280);
+    } else if (mimeType === "application/pdf" || lowName.endsWith(".pdf")) {
+      mimeType = "application/pdf";
+      dataBase64 = await readFileAsBase64(file);
+    } else {
+      mimeType = mimeType || "text/plain";
+      textContent = await file.text();
+    }
+
+    const res = await api("/api/analyze-file", {
+      method: "POST",
+      body: JSON.stringify({
+        filename: name,
+        mimeType,
+        dataBase64,
+        textContent,
+        question: els.chatInput.value.trim(),
+      }),
+    });
+    const info = res.result || {};
+    state.droppedFile = info;
+    if (els.badgeDroppedFile) {
+      const shortName = name.length > 20 ? name.slice(0, 18) + "…" : name;
+      els.badgeDroppedFile.textContent = `FILE · ${shortName} ×`;
+      els.badgeDroppedFile.classList.remove("hidden");
+    }
+
+    if (!state.isLive || !state.session) {
+      await startLiveSession();
+    }
+    if (state.session) {
+      if (mimeType === "image/jpeg" && dataBase64) {
+        await state.session.send({ event_type: "input.video.append", data: dataBase64, mime_type: "image/jpeg" }).catch(() => {});
+      }
+      const kp = (info.keyPoints || []).map((k, i) => `${i + 1}. ${k}`).join(" | ");
+      const cue = `[DROPPED FILE ANALYZED: "${name}"]: Summary: ${info.summary || ""}. Key Points: ${kp}. Reference Details: ${info.context || ""}. Warmly summarize this file in 2-3 short spoken sentences and invite the user to ask any questions about it.`;
+      await state.session.send({
+        event_type: "input",
+        content: [{ type: "text", text: cue }],
+        mode: "immediate",
+      });
+      showToolToast(`Loaded ${name} — ask Lavisto anything about it!`);
+    }
+  } catch (err) {
+    showError(err.message);
+  }
+}
+
+els.btnAttach?.addEventListener("click", () => els.fileAttachInput?.click());
+els.fileAttachInput?.addEventListener("change", () => {
+  const f = els.fileAttachInput.files?.[0];
+  els.fileAttachInput.value = "";
+  if (f) handleDroppedFile(f);
+});
+
+let dragDepth = 0;
+window.addEventListener("dragenter", (e) => {
+  if (!e.dataTransfer?.types?.includes("Files")) return;
+  e.preventDefault();
+  dragDepth++;
+  els.dropOverlay?.classList.remove("hidden");
+});
+window.addEventListener("dragover", (e) => {
+  if (!e.dataTransfer?.types?.includes("Files")) return;
+  e.preventDefault();
+  e.dataTransfer.dropEffect = "copy";
+});
+window.addEventListener("dragleave", (e) => {
+  if (!e.dataTransfer?.types?.includes("Files")) return;
+  dragDepth = Math.max(0, dragDepth - 1);
+  if (dragDepth === 0) els.dropOverlay?.classList.add("hidden");
+});
+window.addEventListener("drop", (e) => {
+  if (!e.dataTransfer?.files?.length) return;
+  e.preventDefault();
+  dragDepth = 0;
+  els.dropOverlay?.classList.add("hidden");
+  handleDroppedFile(e.dataTransfer.files[0]);
+});
+
+const saveBriefingSettings = () => {
+  const briefingEnabled = !!els.toggleBriefing?.checked;
+  const briefingTime = els.inputBriefingTime?.value || "09:00";
+  const briefingTopics = (els.inputBriefingTopics?.value || "").trim();
+  state.config.briefingEnabled = briefingEnabled;
+  state.config.briefingTime = briefingTime;
+  state.config.briefingTopics = briefingTopics;
+  api("/api/config", {
+    method: "POST",
+    body: JSON.stringify({ briefingEnabled, briefingTime, briefingTopics }),
+  }).catch(() => {});
+};
+
+els.toggleBriefing?.addEventListener("change", () => {
+  saveBriefingSettings();
+  showToolToast(els.toggleBriefing.checked ? `Daily Briefing set for ${els.inputBriefingTime?.value || "09:00"}` : "Daily Briefing paused");
+});
+els.inputBriefingTime?.addEventListener("change", () => {
+  saveBriefingSettings();
+  showToolToast(`Briefing time saved: ${els.inputBriefingTime.value}`);
+});
+els.inputBriefingTopics?.addEventListener("blur", saveBriefingSettings);
+els.btnBriefingNow?.addEventListener("click", () => {
+  triggerMorningBriefing().catch((err) => showError(err.message));
+});
+
 els.chatForm.addEventListener("submit", async (e) => {
   e.preventDefault();
   const text = els.chatInput.value.trim();
@@ -1764,6 +1979,9 @@ els.btnSaveSettings.addEventListener("click", async () => {
       autoMuteMeetings: els.toggleAutoMute.checked,
       autoConnect: els.toggleAutoConnect.checked,
       autoAppCoach: els.toggleAutoCoach ? els.toggleAutoCoach.checked : true,
+      briefingEnabled: els.toggleBriefing ? els.toggleBriefing.checked : false,
+      briefingTime: els.inputBriefingTime ? els.inputBriefingTime.value : "09:00",
+      briefingTopics: els.inputBriefingTopics ? els.inputBriefingTopics.value.trim() : "",
       cameraDeviceId: els.selectCamDevice.value,
       micDeviceId: els.selectMicDevice.value,
       speakerDeviceId: els.selectSpkDevice.value,
@@ -1857,7 +2075,7 @@ async function boot() {
   try {
     const data = await api("/api/config");
     state.config = data.config;
-    state.version = data.version || "2.4.0";
+    state.version = data.version || "2.5.0";
     state.advisors = data.advisors || [];
     state.hasApiKey = !!data.hasApiKey;
     state.maskedKey = data.maskedKey || "";
@@ -1878,6 +2096,9 @@ async function boot() {
     els.toggleCopilotTakeover.checked = !!data.config.replaceCopilot;
     els.toggleUiControl.checked = !!data.config.allowUIControl;
     if (els.toggleAutoCoach) els.toggleAutoCoach.checked = data.config.autoAppCoach !== false;
+    if (els.toggleBriefing) els.toggleBriefing.checked = !!data.config.briefingEnabled;
+    if (els.inputBriefingTime) els.inputBriefingTime.value = data.config.briefingTime || "09:00";
+    if (els.inputBriefingTopics) els.inputBriefingTopics.value = data.config.briefingTopics || "";
     api("/api/desktop/copilot").then(updateCopilotPill).catch(() => {});
     els.sliderOpacity.value = String(data.config.opacity || 100);
     els.opacityVal.textContent = `${data.config.opacity || 100}%`;

@@ -1227,3 +1227,67 @@ kbd {
 .full-width {
   width: 100%;
 }
+
+/* Drag & Drop File Q&A Overlay + Attach Button */
+.drop-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  background: rgba(11, 13, 20, 0.84);
+  backdrop-filter: blur(10px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 18px;
+  pointer-events: none;
+}
+
+.drop-overlay-card {
+  width: 100%;
+  max-width: 310px;
+  padding: 26px 20px;
+  border-radius: 20px;
+  border: 2px dashed rgba(245, 169, 98, 0.85);
+  background: rgba(24, 29, 44, 0.92);
+  color: var(--text);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 8px;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.55);
+}
+
+.drop-overlay-card svg {
+  color: var(--amber);
+}
+
+.drop-overlay-card strong {
+  font-size: 14px;
+}
+
+.drop-overlay-card span {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.attach-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: all 0.15s ease;
+}
+
+.attach-btn:hover {
+  background: rgba(245, 169, 98, 0.16);
+  border-color: rgba(245, 169, 98, 0.45);
+  color: var(--amber);
+}

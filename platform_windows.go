@@ -20,6 +20,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+	"unicode/utf16"
 	"unsafe"
 
 	"github.com/jchv/go-webview2/pkg/edge"
@@ -207,6 +208,7 @@ var (
 	procSetClipboardData           = modUser32.NewProc("SetClipboardData")
 	procCloseClipboard             = modUser32.NewProc("CloseClipboard")
 	procKeybdEvent                 = modUser32.NewProc("keybd_event")
+	procSendInput                  = modUser32.NewProc("SendInput")
 	procLockWorkStation            = modUser32.NewProc("LockWorkStation")
 	procSetProcessDpiAwareCtx      = modUser32.NewProc("SetProcessDpiAwarenessContext")
 	procSetProcessDPIAware         = modUser32.NewProc("SetProcessDPIAware")
@@ -2150,6 +2152,78 @@ func (h *WindowsHost) DrawMouseStroke(points []NormPoint, bounds ScreenBounds) e
 			procSetCursorPos.Call(uintptr(nx), uintptr(ny))
 			time.Sleep(14 * time.Millisecond)
 		}
+	}
+	return nil
+}
+
+type keybdInput struct {
+	wVk         uint16
+	wScan       uint16
+	dwFlags     uint32
+	time        uint32
+	dwExtraInfo uintptr
+}
+
+// inputStruct matches Win32 x64 INPUT (40 bytes: 4-byte type + 4-byte pad + 24-byte KEYBDINPUT + 8-byte union tail).
+type inputStruct struct {
+	itype uint32
+	_     uint32
+	ki    keybdInput
+	_     [8]byte
+}
+
+// TypeTextIntoActiveApp types arbitrary Unicode text (English, Persian, Arabic, etc.)
+// directly into the active Windows app using SendInput without clobbering the clipboard.
+func (h *WindowsHost) TypeTextIntoActiveApp(text string, pressEnter bool) error {
+	if text == "" && !pressEnter {
+		return errors.New("text is empty")
+	}
+	// Restore focus to the user's last external app if Lavisto itself is currently focused
+	fg, _, _ := procGetForegroundWindow.Call()
+	if fg == 0 || fg == h.hwnd {
+		extHwnd, _, _ := h.sampleExternalFocus()
+		if extHwnd != 0 && extHwnd != h.hwnd {
+			procSetForegroundWindow.Call(extHwnd)
+			time.Sleep(180 * time.Millisecond)
+		}
+	}
+
+	const (
+		inputKeyboard    = 1
+		keyeventfUnicode = 0x0004
+		vkReturn         = 0x0D
+	)
+
+	sendPair := func(vk, scan uint16, flags uint32) {
+		ev := [2]inputStruct{
+			{itype: inputKeyboard, ki: keybdInput{wVk: vk, wScan: scan, dwFlags: flags}},
+			{itype: inputKeyboard, ki: keybdInput{wVk: vk, wScan: scan, dwFlags: flags | keyeventfKeyUp}},
+		}
+		procSendInput.Call(2, uintptr(unsafe.Pointer(&ev[0])), unsafe.Sizeof(ev[0]))
+	}
+
+	normalized := strings.ReplaceAll(text, "\r\n", "\n")
+	if len(normalized) > 4000 {
+		normalized = normalized[:4000]
+	}
+
+	for i, r := range normalized {
+		if i%16 == 0 && isKeyDown(0x1B) {
+			return errors.New("voice typing aborted with ESC")
+		}
+		if r == '\n' {
+			sendPair(vkReturn, 0, 0)
+			time.Sleep(10 * time.Millisecond)
+			continue
+		}
+		for _, u := range utf16.Encode([]rune{r}) {
+			sendPair(0, u, keyeventfUnicode)
+		}
+		time.Sleep(3 * time.Millisecond)
+	}
+	if pressEnter {
+		time.Sleep(30 * time.Millisecond)
+		sendPair(vkReturn, 0, 0)
 	}
 	return nil
 }

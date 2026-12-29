@@ -667,4 +667,124 @@ func GenerateCanvasGuideWithGeminiHelium(apiKey string, client *http.Client, scr
 	return out, nil
 }
 
+type AnalyzedFileResult struct {
+	Filename   string   `json:"filename"`
+	Summary    string   `json:"summary"`
+	KeyPoints  []string `json:"keyPoints"`
+	Context    string   `json:"context"`
+}
+
+// AnalyzeDroppedFileWithGemini reads a dropped PDF, image, or text/code document
+// using gemini-3.5-flash-lite and returns a concise summary + rich context for Live Q&A.
+func AnalyzeDroppedFileWithGemini(apiKey string, client *http.Client, filename, mimeType, dataB64, textContent, question string) (AnalyzedFileResult, error) {
+	if strings.TrimSpace(apiKey) == "" {
+		return AnalyzedFileResult{}, fmt.Errorf("Gemini API key is not configured")
+	}
+	q := strings.TrimSpace(question)
+	if q == "" {
+		q = "Summarize what this file is about and extract the most important facts, numbers, dates, or action items so I can answer follow-up voice questions about it."
+	}
+
+	prompt := fmt.Sprintf(
+		"The user dropped a file named %q (mime: %q) onto their desktop AI companion.\n"+
+			"Task: %s\n"+
+			"Return ONLY valid JSON with keys:\n"+
+			"- summary (string: 2-3 clear spoken-friendly sentences summarizing the file)\n"+
+			"- keyPoints (array of 3-6 concise bullet strings with key facts, data, or code details)\n"+
+			"- context (string: concise 600-1200 char reference digest containing names, numbers, dates, sections, or snippets so a voice assistant can accurately answer follow-up questions).",
+		filename, mimeType, q,
+	)
+
+	inputs := []map[string]any{
+		{"type": "text", "text": prompt},
+	}
+
+	lowMime := strings.ToLower(strings.TrimSpace(mimeType))
+	if dataB64 != "" && strings.HasPrefix(lowMime, "image/") {
+		inputs = append(inputs, map[string]any{
+			"type":      "image",
+			"mime_type": lowMime,
+			"data":      dataB64,
+		})
+	} else if dataB64 != "" && lowMime == "application/pdf" {
+		inputs = append(inputs, map[string]any{
+			"type":      "document",
+			"mime_type": "application/pdf",
+			"data":      dataB64,
+		})
+	} else if strings.TrimSpace(textContent) != "" {
+		snippet := textContent
+		if len(snippet) > 48000 {
+			snippet = snippet[:48000] + "\n...[truncated]..."
+		}
+		inputs = append(inputs, map[string]any{
+			"type": "text",
+			"text": fmt.Sprintf("File contents (%s):\n\n%s", filename, snippet),
+		})
+	} else {
+		return AnalyzedFileResult{}, fmt.Errorf("unsupported or empty file — drop a PDF, image, or text/code file")
+	}
+
+	reqBody := map[string]any{
+		"model":             "gemini-3.5-flash-lite",
+		"store":             false,
+		"generation_config": map[string]any{"thinking_level": "minimal"},
+		"input":             inputs,
+	}
+	b, _ := json.Marshal(reqBody)
+	req, _ := http.NewRequest(http.MethodPost, "https://generativelanguage.googleapis.com/v1/interactions", bytes.NewReader(b))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("x-goog-api-key", apiKey)
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return AnalyzedFileResult{}, err
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 128*1024))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return AnalyzedFileResult{}, fmt.Errorf("file analysis failed (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+
+	var parsed struct {
+		Steps []struct {
+			Type    string `json:"type"`
+			Content []struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			} `json:"content"`
+		} `json:"steps"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return AnalyzedFileResult{}, err
+	}
+	var text strings.Builder
+	for _, st := range parsed.Steps {
+		if st.Type == "model_output" {
+			for _, c := range st.Content {
+				if c.Type == "text" {
+					text.WriteString(c.Text)
+				}
+			}
+		}
+	}
+	s := strings.TrimSpace(text.String())
+	if idx := strings.Index(s, "{"); idx >= 0 {
+		if end := strings.LastIndex(s, "}"); end > idx {
+			s = s[idx : end+1]
+		}
+	}
+	var out AnalyzedFileResult
+	if err := json.Unmarshal([]byte(s), &out); err != nil {
+		// Graceful fallback if model returned plain prose
+		out = AnalyzedFileResult{
+			Filename: filename,
+			Summary:  strings.TrimSpace(text.String()),
+			Context:  strings.TrimSpace(text.String()),
+		}
+	}
+	out.Filename = filename
+	return out, nil
+}
+
 
