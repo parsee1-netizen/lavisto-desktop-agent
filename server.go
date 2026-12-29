@@ -41,7 +41,10 @@ type DesktopHost interface {
 	GetActiveWindow() string
 	GetActiveAppName() string
 	IsMeetingActive() (bool, string)
+	CaptureActiveMonitorJPEG() (string, ScreenBounds, error)
 	CaptureDesktopJPEG() (string, error)
+	ShowSpotlight(screenX, screenY int)
+	ClickAt(screenX, screenY int, doubleClick bool) error
 	OpenTarget(target string, extraApproved []string) error
 	CopyClipboard(text string) error
 	ReadClipboard() (string, error)
@@ -166,6 +169,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/workflows", s.handleWorkflows)
 	mux.HandleFunc("/api/workflows/replay", s.handleWorkflowReplay)
 	mux.HandleFunc("/api/workflows/stop-replay", s.handleWorkflowStopReplay)
+	mux.HandleFunc("/api/desktop/vision-point", s.handleVisionPoint)
+	mux.HandleFunc("/api/desktop/vision-click", s.handleVisionClick)
 
 	// 1-Click Auto-Update check
 	mux.HandleFunc("/api/update/check", s.handleUpdateCheck)
@@ -602,6 +607,31 @@ func (s *Server) handleLiveSession(w http.ResponseWriter, r *http.Request) {
 				"required": []string{"workflow_id"},
 			},
 		},
+		{
+			"type":        "function",
+			"name":        "point_at_ui_element",
+			"description": "Visually finds any button, menu, or UI element on the user's current Windows screen and shines a pulsing golden spotlight ring right over it to show them where to click.",
+			"parameters": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"description": map[string]any{"type": "string", "description": "Clear visual description of the button or element (e.g., 'Export button in top right', 'File menu')"},
+				},
+				"required": []string{"description"},
+			},
+		},
+		{
+			"type":        "function",
+			"name":        "click_ui_element",
+			"description": "Visually finds a button or UI element on the user's screen by name and clicks it for them (only works if Allow UI Control is enabled).",
+			"parameters": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"description":  map[string]any{"type": "string", "description": "Clear visual description of the button or element to click"},
+					"double_click": map[string]any{"type": "boolean", "description": "Set true to double-click instead of single-click"},
+				},
+				"required": []string{"description"},
+			},
+		},
 	}
 
 	createBody := map[string]any{
@@ -639,10 +669,14 @@ func (s *Server) handleLiveSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Request a 6-hour reusable ephemeral token so all-day sessions & sleep/wake reconnects stay seamless
+	tokPayload, _ := json.Marshal(map[string]string{
+		"expire_time": time.Now().UTC().Add(6 * time.Hour).Format(time.RFC3339),
+	})
 	tokReq, _ := http.NewRequest(
 		http.MethodPost,
 		fmt.Sprintf("https://generativelanguage.googleapis.com/v1beta/interactions/%s/auth_tokens", created.ID),
-		bytes.NewReader([]byte(`{}`)),
+		bytes.NewReader(tokPayload),
 	)
 	tokReq.Header.Set("Content-Type", "application/json")
 	tokReq.Header.Set("x-goog-api-key", cfg.APIKey)
@@ -1198,4 +1232,100 @@ func (s *Server) handleWorkflowStopReplay(w http.ResponseWriter, r *http.Request
 	s.workflows.StopReplay()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
+
+func (s *Server) handleVisionPoint(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	var req struct {
+		Description string `json:"description"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Description) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "description is required"})
+		return
+	}
+	if s.host == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "desktop host unavailable"})
+		return
+	}
+	b64, bounds, err := s.host.CaptureActiveMonitorJPEG()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	loc, err := LocateUIElementWithGeminiHelium(s.store.Get().APIKey, s.http, b64, req.Description)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+		return
+	}
+	if !loc.Found {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "found": false, "note": loc.Note})
+		return
+	}
+	sx := bounds.Left + int(loc.X*float64(bounds.Width))
+	sy := bounds.Top + int(loc.Y*float64(bounds.Height))
+	s.host.ShowSpotlight(sx, sy)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"found":   true,
+		"label":   loc.Label,
+		"note":    loc.Note,
+		"screenX": sx,
+		"screenY": sy,
+	})
+}
+
+func (s *Server) handleVisionClick(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	if !s.store.Get().AllowUIControl {
+		writeJSON(w, http.StatusForbidden, map[string]string{
+			"error": "UI Control is currently OFF for safety. Turn ON 'Allow Lavisto to Click & Replay Steps' in Studio → Skills & Mem first (or ask me to point at it with a spotlight instead).",
+		})
+		return
+	}
+	var req struct {
+		Description string `json:"description"`
+		DoubleClick bool   `json:"doubleClick"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Description) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "description is required"})
+		return
+	}
+	if s.host == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "desktop host unavailable"})
+		return
+	}
+	b64, bounds, err := s.host.CaptureActiveMonitorJPEG()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	loc, err := LocateUIElementWithGeminiHelium(s.store.Get().APIKey, s.http, b64, req.Description)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+		return
+	}
+	if !loc.Found {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "found": false, "note": loc.Note})
+		return
+	}
+	sx := bounds.Left + int(loc.X*float64(bounds.Width))
+	sy := bounds.Top + int(loc.Y*float64(bounds.Height))
+	if err := s.host.ClickAt(sx, sy, req.DoubleClick); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"found":   true,
+		"clicked": loc.Label,
+		"screenX": sx,
+		"screenY": sy,
+	})
+}
+
 

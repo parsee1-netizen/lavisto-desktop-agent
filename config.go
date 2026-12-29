@@ -9,10 +9,12 @@ import (
 	"sync"
 )
 
-const AppVersion = "2.2.0"
+const AppVersion = "2.3.0"
 
 type AppConfig struct {
-	APIKey                string `json:"apiKey"`
+	APIKey                string `json:"-"`
+	APIKeyEnc             string `json:"apiKeyEnc,omitempty"`
+	LegacyAPIKey          string `json:"apiKey,omitempty"`
 	AdvisorID             string `json:"advisorId"`
 	Voice                 string `json:"voice"`
 	Language              string `json:"language"`
@@ -33,7 +35,7 @@ type AppConfig struct {
 	StartWithWindows      bool   `json:"startWithWindows"`
 	CustomName            string `json:"customName"`
 	CustomPrompt          string `json:"customPrompt"`
-	CustomApprovedApps    string `json:"customApprovedApps"` // comma-separated app names
+	CustomApprovedApps    string `json:"customApprovedApps"`
 	CameraDeviceID        string `json:"cameraDeviceId"`
 	MicDeviceID           string `json:"micDeviceId"`
 	SpeakerDeviceID       string `json:"speakerDeviceId"`
@@ -98,6 +100,7 @@ func (cs *ConfigStore) load() {
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
 
+	migratedLegacy := false
 	data, err := os.ReadFile(cs.path)
 	if err == nil {
 		loaded := defaultConfig()
@@ -117,6 +120,17 @@ func (cs *ConfigStore) load() {
 			if loaded.Opacity < 45 || loaded.Opacity > 100 {
 				loaded.Opacity = 100
 			}
+			// Decrypt DPAPI-protected key, or auto-migrate legacy plaintext apiKey
+			if loaded.APIKeyEnc != "" {
+				if plain, err := unprotectSecret(loaded.APIKeyEnc); err == nil {
+					loaded.APIKey = strings.TrimSpace(plain)
+				}
+			}
+			if loaded.APIKey == "" && strings.TrimSpace(loaded.LegacyAPIKey) != "" {
+				loaded.APIKey = strings.TrimSpace(loaded.LegacyAPIKey)
+				migratedLegacy = true
+			}
+			loaded.LegacyAPIKey = ""
 			cs.config = loaded
 		}
 	}
@@ -129,12 +143,37 @@ func (cs *ConfigStore) load() {
 	if platformGetCopilotTakeover() {
 		cs.config.ReplaceCopilot = true
 	}
+	if migratedLegacy {
+		_ = cs.persistLocked()
+	}
+}
+
+func (cs *ConfigStore) persistLocked() error {
+	toSave := cs.config
+	toSave.LegacyAPIKey = ""
+	if toSave.APIKey != "" {
+		if enc, err := protectSecret(toSave.APIKey); err == nil {
+			toSave.APIKeyEnc = enc
+		} else {
+			toSave.LegacyAPIKey = toSave.APIKey
+		}
+	} else {
+		toSave.APIKeyEnc = ""
+	}
+	data, err := json.MarshalIndent(toSave, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(cs.path, data, 0o600)
 }
 
 func (cs *ConfigStore) Get() AppConfig {
 	cs.mu.RLock()
 	defer cs.mu.RUnlock()
-	return cs.config
+	c := cs.config
+	c.APIKeyEnc = ""
+	c.LegacyAPIKey = ""
+	return c
 }
 
 func (cs *ConfigStore) Update(fn func(*AppConfig)) error {
@@ -151,11 +190,7 @@ func (cs *ConfigStore) Update(fn func(*AppConfig)) error {
 	if _, err := os.Stat(cs.avatar); err == nil {
 		cs.config.HasCustomAvatar = true
 	}
-	data, err := json.MarshalIndent(cs.config, "", "  ")
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(cs.path, data, 0o600)
+	return cs.persistLocked()
 }
 
 func (cs *ConfigStore) SaveCustomAvatar(dataURL string) error {

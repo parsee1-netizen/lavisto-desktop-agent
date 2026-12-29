@@ -661,44 +661,97 @@ body[data-mode="studio"] .studio-pane {
   display: flex;
 }
 
-/* Mini Mode refinements */
-body[data-mode="mini"] .brand-name,
+/* Mini Mode: True Circular Floating Face Orb (hover to reveal controls) */
+body[data-mode="mini"] {
+  border-radius: 50%;
+  overflow: hidden;
+  position: relative;
+}
+
+body[data-mode="mini"] .topbar {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: auto;
+  height: 30px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: rgba(11, 13, 20, 0.84);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  backdrop-filter: blur(10px);
+  z-index: 12;
+  opacity: 0;
+  transition: opacity 0.18s ease;
+}
+
+body[data-mode="mini"]:hover .topbar {
+  opacity: 1;
+}
+
+body[data-mode="mini"] .brand-left,
+body[data-mode="mini"] #btn-pin,
+body[data-mode="mini"] #btn-mode-mini,
+body[data-mode="mini"] #btn-mode-docked,
+body[data-mode="mini"] #btn-hide-tray,
 body[data-mode="mini"] .chat-bar,
 body[data-mode="mini"] #btn-screen,
-body[data-mode="mini"] #btn-learn {
-  display: none;
+body[data-mode="mini"] #btn-learn,
+body[data-mode="mini"] #btn-cam,
+body[data-mode="mini"] .webcam-pip,
+body[data-mode="mini"] .captions-stack,
+body[data-mode="mini"] .live-badges {
+  display: none !important;
 }
 
-body[data-mode="mini"] .webcam-pip {
-  width: 56px;
-  height: 42px;
-  top: 6px;
-  right: 6px;
+body[data-mode="mini"] .stage-pane {
+  padding: 0;
+  gap: 0;
 }
 
-body[data-mode="mini"] .pip-badge {
-  display: none;
+body[data-mode="mini"] .avatar-frame {
+  border-radius: 50%;
+  border: 2.5px solid rgba(245, 169, 98, 0.48);
+  cursor: grab;
 }
 
-body[data-mode="mini"] .captions-stack {
-  bottom: 18px;
-  left: 6px;
-  right: 6px;
+body[data-mode="mini"] .avatar-frame:active {
+  cursor: grabbing;
 }
 
-body[data-mode="mini"] .caption-line {
-  font-size: 11px;
-  padding: 4px 7px;
+body[data-mode="mini"] .speaking-halo {
+  border-radius: 50%;
+}
+
+body[data-mode="mini"] .voice-bars {
+  bottom: 14px;
+}
+
+body[data-mode="mini"] .control-dock {
+  position: absolute;
+  bottom: 24px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 12;
+  opacity: 0;
+  transition: opacity 0.18s ease;
+}
+
+body[data-mode="mini"]:hover .control-dock {
+  opacity: 1;
 }
 
 body[data-mode="mini"] .dock-btn {
-  width: 34px;
-  height: 34px;
+  width: 32px;
+  height: 32px;
+  border-radius: 999px;
 }
 
 body[data-mode="mini"] .live-btn {
-  height: 34px;
-  font-size: 12px;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 999px;
+  font-size: 11px;
 }
 
 .studio-scroll {

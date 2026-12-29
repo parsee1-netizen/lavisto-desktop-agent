@@ -63,8 +63,21 @@ func (h *LinuxDevHost) ReplayWorkflowActions(wf LearnedWorkflow, stopCh <-chan s
 	return nil
 }
 
+func (h *LinuxDevHost) CaptureActiveMonitorJPEG() (string, ScreenBounds, error) {
+	return "", ScreenBounds{Left: 0, Top: 0, Width: 1920, Height: 1080}, errors.New("desktop screen capture runs on Windows")
+}
+
 func (h *LinuxDevHost) CaptureDesktopJPEG() (string, error) {
 	return "", errors.New("desktop screen capture runs on Windows")
+}
+
+func (h *LinuxDevHost) ShowSpotlight(screenX, screenY int) {
+	log.Printf("[dev] ShowSpotlight(%d, %d)", screenX, screenY)
+}
+
+func (h *LinuxDevHost) ClickAt(screenX, screenY int, doubleClick bool) error {
+	log.Printf("[dev] ClickAt(%d, %d, dbl=%v)", screenX, screenY, doubleClick)
+	return nil
 }
 
 func (h *LinuxDevHost) OpenTarget(target string, extraApproved []string) error {

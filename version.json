@@ -1,5 +1,5 @@
 {
-  "version": "2.2.0",
+  "version": "2.3.0",
   "downloadUrl": "https://github.com/parsee1-netizen/lavisto-desktop-agent/raw/main/Lavisto-Agent-Setup.exe",
-  "notes": "Follow-Me App Learning (Lavisto watches your clicks, shortcuts, and annotated screens in any unfamiliar app, distills a reusable step-by-step skill with Gemini Helium vision, recognizes the app whenever you open it, guides you by voice, and optionally replays your steps with ESC emergency stop)."
+  "notes": "All-day auto-reconnect & 6h auth tokens, multi-monitor screen capture & learning, auto-focus + double-click workflow replay, AI Vision click-through Spotlight & Click-by-Name, instant mid-session skill sync, true circular Floating Face Orb Mini mode, and Windows DPAPI API key encryption."
 }

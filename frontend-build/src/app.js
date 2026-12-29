@@ -158,6 +158,8 @@ const state = {
   screenWatchTimer: null,
   desktopPollTimer: null,
   reminderPollTimer: null,
+  reconnectTimer: null,
+  reconnectAttempt: 0,
   reminders: [],
 };
 
@@ -908,6 +910,15 @@ async function stopLearningFlow(titleOverride) {
     if (els.learnGoalInput) els.learnGoalInput.value = "";
     loadWorkflowsUI();
     showToolToast(`Learned "${res.workflow?.title}" (${res.workflow?.steps?.length || 0} steps)!`);
+    // Sync newly learned skill straight into the active live session immediately!
+    if (state.isLive && state.session && res.workflow) {
+      const stepsStr = (res.workflow.steps || []).map((s, i) => `${i + 1}. ${s}`).join(" | ");
+      state.session.send({
+        event_type: "input",
+        content: [{ type: "text", text: `[SYSTEM SKILL LEARNED]: You just learned a new workflow for ${res.workflow.appName} named "${res.workflow.title}" (ID: ${res.workflow.id}). Steps: ${stepsStr}. Briefly confirm to the user in one warm sentence that you learned it and can guide or help them anytime.` }],
+        mode: "queue",
+      }).catch(() => {});
+    }
     return res.workflow;
   } catch (err) {
     state.learningSaving = false;
@@ -1043,6 +1054,17 @@ async function handleFunctionCall(ev) {
       await api("/api/workflows/replay", { method: "POST", body: JSON.stringify({ id: wfId }) });
       showToolToast("Replaying learned workflow (press ESC to stop)");
       result = { ok: true, note: "Workflow replay started. Tell the user they can press ESC anytime to stop." };
+    } else if (name === "point_at_ui_element") {
+      const desc = args?.description || "";
+      showToolToast(`Highlighting: ${desc}`);
+      const res = await api("/api/desktop/vision-point", { method: "POST", body: JSON.stringify({ description: desc }) });
+      result = res;
+    } else if (name === "click_ui_element") {
+      const desc = args?.description || "";
+      const dbl = !!args?.double_click;
+      showToolToast(`Clicking: ${desc}`);
+      const res = await api("/api/desktop/vision-click", { method: "POST", body: JSON.stringify({ description: desc, doubleClick: dbl }) });
+      result = res;
     } else {
       isError = true;
       result = { error: `Unknown tool: ${name}` };
@@ -1066,6 +1088,43 @@ async function handleFunctionCall(ev) {
 // =========================================================================
 // Gemini Live Interactions WebRTC Session
 // =========================================================================
+function clearReconnectTimer() {
+  if (state.reconnectTimer) {
+    clearTimeout(state.reconnectTimer);
+    state.reconnectTimer = null;
+  }
+}
+
+function scheduleAutoReconnect(reason = "") {
+  if (!state.shouldStayLive || state.isLive || state.isConnecting || !state.hasApiKey) return;
+  clearReconnectTimer();
+  const delays = [2000, 5000, 10000, 20000];
+  const delay = delays[Math.min(state.reconnectAttempt, delays.length - 1)];
+  state.reconnectAttempt++;
+  setStatus("connecting", `Reconnecting (${Math.round(delay / 1000)}s)...`);
+  if (reason) showToolToast(reason);
+  state.reconnectTimer = setTimeout(() => {
+    state.reconnectTimer = null;
+    if (state.shouldStayLive && !state.isLive && !state.isConnecting) {
+      startLiveSession(false);
+    }
+  }, delay);
+}
+
+window.addEventListener("online", () => {
+  if (state.shouldStayLive && !state.isLive && !state.isConnecting) {
+    state.reconnectAttempt = 0;
+    scheduleAutoReconnect("Network restored — reconnecting Lavisto...");
+  }
+});
+
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && state.shouldStayLive && !state.isLive && !state.isConnecting) {
+    state.reconnectAttempt = 0;
+    scheduleAutoReconnect("Resuming live session...");
+  }
+});
+
 async function startLiveSession(forceMediaRebuild = false) {
   if (state.isConnecting || state.isLive) return;
   if (!state.hasApiKey) {
@@ -1073,6 +1132,7 @@ async function startLiveSession(forceMediaRebuild = false) {
     return;
   }
 
+  clearReconnectTimer();
   showError("");
   state.shouldStayLive = true;
   state.isConnecting = true;
@@ -1089,10 +1149,19 @@ async function startLiveSession(forceMediaRebuild = false) {
   } catch (err) {
     state.isConnecting = false;
     state.isLive = false;
-    state.shouldStayLive = false;
     updateLiveButton();
-    setStatus("idle", "Ready");
-    showError(err.message || "Could not connect to Gemini Live.");
+    const msg = err.message || "Could not connect to Gemini Live.";
+    // Only stop auto-retrying on explicit auth/key errors
+    if (msg.includes("401") || msg.includes("403") || msg.includes("API key")) {
+      state.shouldStayLive = false;
+      setStatus("idle", "Ready");
+      showError(msg);
+    } else if (state.shouldStayLive) {
+      scheduleAutoReconnect("Connection hiccup — retrying automatically...");
+    } else {
+      setStatus("idle", "Ready");
+      showError(msg);
+    }
   }
 }
 
@@ -1108,6 +1177,16 @@ async function connectWebRTC(interactionId, authToken, mediaStream) {
           attachAudioAnalyser(stream, "remote");
         }
       });
+      pc.addEventListener("connectionstatechange", () => {
+        if ((pc.connectionState === "failed" || pc.connectionState === "disconnected") && state.shouldStayLive) {
+          if (state.session === session) {
+            state.isLive = false;
+            state.session = null;
+            state.transport = null;
+            scheduleAutoReconnect("Connection dropped — reconnecting...");
+          }
+        }
+      });
     },
   });
 
@@ -1121,6 +1200,7 @@ async function connectWebRTC(interactionId, authToken, mediaStream) {
   state.session = session;
   state.isConnecting = false;
   state.isLive = true;
+  state.reconnectAttempt = 0;
   applyEffectiveMicState();
   updateLiveButton();
   setStatus("live", "Seeing & Listening");
@@ -1185,7 +1265,11 @@ async function connectWebRTC(interactionId, authToken, mediaStream) {
         clearInterval(state.screenWatchTimer);
         state.screenWatchTimer = null;
         updateLiveButton();
-        setStatus("idle", "Paused");
+        if (state.shouldStayLive) {
+          scheduleAutoReconnect("Reconnecting live companion...");
+        } else {
+          setStatus("idle", "Paused");
+        }
         renderCaptions();
       }
     }
@@ -1194,6 +1278,7 @@ async function connectWebRTC(interactionId, authToken, mediaStream) {
 
 async function stopLiveSession() {
   state.shouldStayLive = false;
+  clearReconnectTimer();
   clearInterval(state.screenWatchTimer);
   state.screenWatchTimer = null;
   const sess = state.session;
@@ -1264,9 +1349,14 @@ window.addEventListener("keyup", (e) => {
   }
 });
 
-// Native borderless window drag from topbar
+// Native borderless window drag from topbar (or directly on portrait in Mini Orb mode)
 els.dragHandle.addEventListener("mousedown", (e) => {
   if (e.button !== 0) return;
+  api("/api/window/drag", { method: "POST" }).catch(() => {});
+});
+
+els.avatarCanvas.addEventListener("mousedown", (e) => {
+  if (e.button !== 0 || document.body.dataset.mode !== "mini") return;
   api("/api/window/drag", { method: "POST" }).catch(() => {});
 });
 

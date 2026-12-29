@@ -13,6 +13,13 @@ import (
 	"time"
 )
 
+type ScreenBounds struct {
+	Left   int
+	Top    int
+	Width  int
+	Height int
+}
+
 type RecordedAction struct {
 	Index       int     `json:"index"`
 	Timestamp   string  `json:"timestamp"`
@@ -476,3 +483,84 @@ func (w *WorkflowStore) FormatWorkflowsForPrompt() string {
 	}
 	return sb.String()
 }
+
+type LocatedUIElement struct {
+	Found bool    `json:"found"`
+	X     float64 `json:"x"`
+	Y     float64 `json:"y"`
+	Label string  `json:"label"`
+	Note  string  `json:"note"`
+}
+
+func LocateUIElementWithGeminiHelium(apiKey string, client *http.Client, screenshotB64, description string) (LocatedUIElement, error) {
+	if strings.TrimSpace(apiKey) == "" {
+		return LocatedUIElement{}, fmt.Errorf("Gemini API key is not configured")
+	}
+	prompt := fmt.Sprintf(
+		"Look carefully at this Windows desktop screenshot and locate the center of the UI element described as: %q.\n"+
+			"Return ONLY valid JSON with keys: found (boolean), x (number 0.0 to 1.0 from left edge), y (number 0.0 to 1.0 from top edge), label (short name of what you found), note (brief location description). If you cannot see the element, return {\"found\": false, \"x\": 0, \"y\": 0, \"label\": \"\", \"note\": \"not visible\"}.",
+		description,
+	)
+
+	reqBody := map[string]any{
+		"model":             "gemini-helium",
+		"store":             false,
+		"generation_config": map[string]any{"thinking_level": "minimal"},
+		"input": []map[string]any{
+			{"type": "text", "text": prompt},
+			{"type": "image", "mime_type": "image/jpeg", "data": screenshotB64},
+		},
+	}
+	b, _ := json.Marshal(reqBody)
+	req, _ := http.NewRequest(http.MethodPost, "https://generativelanguage.googleapis.com/v1/interactions", bytes.NewReader(b))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("x-goog-api-key", apiKey)
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return LocatedUIElement{}, err
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 32*1024))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return LocatedUIElement{}, fmt.Errorf("vision lookup failed (HTTP %d)", resp.StatusCode)
+	}
+
+	var parsed struct {
+		Steps []struct {
+			Type    string `json:"type"`
+			Content []struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			} `json:"content"`
+		} `json:"steps"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return LocatedUIElement{}, err
+	}
+	var text strings.Builder
+	for _, st := range parsed.Steps {
+		if st.Type == "model_output" {
+			for _, c := range st.Content {
+				if c.Type == "text" {
+					text.WriteString(c.Text)
+				}
+			}
+		}
+	}
+	s := strings.TrimSpace(text.String())
+	if idx := strings.Index(s, "{"); idx >= 0 {
+		if end := strings.LastIndex(s, "}"); end > idx {
+			s = s[idx : end+1]
+		}
+	}
+	var out LocatedUIElement
+	if err := json.Unmarshal([]byte(s), &out); err != nil {
+		return LocatedUIElement{}, err
+	}
+	if out.X < 0 || out.X > 1 || out.Y < 0 || out.Y > 1 {
+		out.Found = false
+	}
+	return out, nil
+}
+

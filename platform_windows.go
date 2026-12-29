@@ -9,10 +9,12 @@ import (
 	"image"
 	"image/color"
 	"image/jpeg"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -33,13 +35,16 @@ const (
 	wsThickFrame       = 0x00040000
 	wsVisible          = 0x10000000
 
-	wsExTopMost   = 0x00000008
-	wsExAppWindow = 0x00040000
-	wsExLayered   = 0x00080000
+	wsExTopMost     = 0x00000008
+	wsExTransparent = 0x00000020
+	wsExToolWindow  = 0x00000080
+	wsExAppWindow   = 0x00040000
+	wsExLayered     = 0x00080000
 
-	gwlStyle   = ^uintptr(15) // -16
-	gwlExStyle = ^uintptr(19) // -20
-	lwaAlpha   = 0x00000002
+	gwlStyle    = ^uintptr(15) // -16
+	gwlExStyle  = ^uintptr(19) // -20
+	lwaColorKey = 0x00000001
+	lwaAlpha    = 0x00000002
 
 	swHide    = 0
 	swShow    = 5
@@ -177,6 +182,14 @@ var (
 	procGetAsyncKeyState           = modUser32.NewProc("GetAsyncKeyState")
 	procSetCursorPos               = modUser32.NewProc("SetCursorPos")
 	procMouseEvent                 = modUser32.NewProc("mouse_event")
+	procEnumWindows                = modUser32.NewProc("EnumWindows")
+	procMonitorFromWindow          = modUser32.NewProc("MonitorFromWindow")
+	procMonitorFromPoint           = modUser32.NewProc("MonitorFromPoint")
+	procGetMonitorInfoW            = modUser32.NewProc("GetMonitorInfoW")
+	procSetWindowRgn               = modUser32.NewProc("SetWindowRgn")
+	procBeginPaint                 = modUser32.NewProc("BeginPaint")
+	procEndPaint                   = modUser32.NewProc("EndPaint")
+	procInvalidateRect             = modUser32.NewProc("InvalidateRect")
 	procRegisterHotKey             = modUser32.NewProc("RegisterHotKey")
 	procUnregisterHotKey           = modUser32.NewProc("UnregisterHotKey")
 	procCreatePopupMenu            = modUser32.NewProc("CreatePopupMenu")
@@ -212,6 +225,10 @@ var (
 	procDeleteObject           = modGdi32.NewProc("DeleteObject")
 	procDeleteDC               = modGdi32.NewProc("DeleteDC")
 	procCreateSolidBrush       = modGdi32.NewProc("CreateSolidBrush")
+	procCreateEllipticRgn      = modGdi32.NewProc("CreateEllipticRgn")
+	procCreatePen              = modGdi32.NewProc("CreatePen")
+	procEllipse                = modGdi32.NewProc("Ellipse")
+	procGetStockObject         = modGdi32.NewProc("GetStockObject")
 
 	procDwmSetWindowAttribute = modDwmapi.NewProc("DwmSetWindowAttribute")
 	procCoInitializeEx        = modOle32.NewProc("CoInitializeEx")
@@ -368,8 +385,8 @@ func (h *WindowsHost) positionForMode(mode string) (int32, int32, int32, int32) 
 	}
 	switch mode {
 	case "mini":
-		w, ht := int32(236), int32(300)
-		return wa.Right - w - 20, wa.Bottom - ht - 20, w, ht
+		w, ht := int32(224), int32(224)
+		return wa.Right - w - 24, wa.Bottom - ht - 24, w, ht
 	case "docked":
 		// Full-height Windows Copilot right-edge sidebar dock
 		w := int32(410)
@@ -404,10 +421,24 @@ func (h *WindowsHost) positionForMode(mode string) (int32, int32, int32, int32) 
 }
 
 func (h *WindowsHost) shouldUseFrameless() bool {
-	if h.mode == "docked" {
+	if h.mode == "docked" || h.mode == "mini" {
 		return true
 	}
-	return h.frameless && (h.mode == "floating" || h.mode == "mini")
+	return h.frameless && h.mode == "floating"
+}
+
+func (h *WindowsHost) applyWindowRegion(w, ht int32) {
+	if h.hwnd == 0 {
+		return
+	}
+	if h.mode == "mini" {
+		rgn, _, _ := procCreateEllipticRgn.Call(0, 0, uintptr(w), uintptr(ht))
+		if rgn != 0 {
+			procSetWindowRgn.Call(h.hwnd, rgn, 1)
+			return
+		}
+	}
+	procSetWindowRgn.Call(h.hwnd, 0, 1)
 }
 
 func (h *WindowsHost) applyWindowChrome() {
@@ -415,7 +446,9 @@ func (h *WindowsHost) applyWindowChrome() {
 		return
 	}
 	var style uintptr
-	if h.shouldUseFrameless() {
+	if h.mode == "mini" {
+		style = wsPopup | wsVisible
+	} else if h.shouldUseFrameless() {
 		style = wsPopup | wsThickFrame | wsVisible
 	} else {
 		style = wsOverlappedWindow | wsVisible
@@ -462,10 +495,11 @@ func (h *WindowsHost) applyMode(mode string) {
 	h.applyWindowChrome()
 	x, y, w, ht := h.positionForMode(mode)
 	z := hwndNoTopMost
-	if h.alwaysOnTop || mode == "docked" {
+	if h.alwaysOnTop || mode == "docked" || mode == "mini" {
 		z = hwndTopMost
 	}
 	procSetWindowPos.Call(h.hwnd, z, uintptr(x), uintptr(y), uintptr(w), uintptr(ht), swpShowWindow|swpFrameChanged)
+	h.applyWindowRegion(w, ht)
 	if h.chromium != nil {
 		h.chromium.Resize()
 	}
@@ -785,6 +819,7 @@ func (h *WindowsHost) Run(appURL string) {
 	procDwmSetWindowAttribute.Call(hwnd, 33, uintptr(unsafe.Pointer(&round)), 4)
 
 	h.applyOpacity()
+	h.applyWindowRegion(w, ht)
 	procShowWindow.Call(hwnd, swShow)
 	procUpdateWindow.Call(hwnd)
 	h.addTrayIcon()
@@ -1025,12 +1060,61 @@ func (h *WindowsHost) IsMeetingActive() (bool, string) {
 	return false, ""
 }
 
-func (h *WindowsHost) CaptureDesktopJPEG() (string, error) {
+type monitorInfo struct {
+	cbSize    uint32
+	rcMonitor rect
+	rcWork    rect
+	dwFlags   uint32
+}
+
+func getMonitorRectForWindowOrPoint(hwnd uintptr, px, py int, usePoint bool) ScreenBounds {
+	var hMon uintptr
+	if usePoint {
+		// Pack POINT(x, y) into 64-bit register argument on x64 Windows
+		packed := uintptr(uint32(px)) | (uintptr(uint32(py)) << 32)
+		hMon, _, _ = procMonitorFromPoint.Call(packed, 2) // MONITOR_DEFAULTTONEAREST
+	} else if hwnd != 0 {
+		hMon, _, _ = procMonitorFromWindow.Call(hwnd, 2)
+	}
+	if hMon != 0 {
+		var mi monitorInfo
+		mi.cbSize = uint32(unsafe.Sizeof(mi))
+		if ok, _, _ := procGetMonitorInfoW.Call(hMon, uintptr(unsafe.Pointer(&mi))); ok != 0 {
+			w := int(mi.rcMonitor.Right - mi.rcMonitor.Left)
+			ht := int(mi.rcMonitor.Bottom - mi.rcMonitor.Top)
+			if w > 0 && ht > 0 {
+				return ScreenBounds{Left: int(mi.rcMonitor.Left), Top: int(mi.rcMonitor.Top), Width: w, Height: ht}
+			}
+		}
+	}
 	sw, _, _ := procGetSystemMetrics.Call(smCXScreen)
 	sh, _, _ := procGetSystemMetrics.Call(smCYScreen)
-	srcW, srcH := int(sw), int(sh)
+	return ScreenBounds{Left: 0, Top: 0, Width: int(sw), Height: int(sh)}
+}
+
+func (h *WindowsHost) CaptureActiveMonitorJPEG() (string, ScreenBounds, error) {
+	fg, _, _ := procGetForegroundWindow.Call()
+	var pt point
+	procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
+	var bounds ScreenBounds
+	if fg != 0 && fg != h.hwnd {
+		bounds = getMonitorRectForWindowOrPoint(fg, 0, 0, false)
+	} else {
+		bounds = getMonitorRectForWindowOrPoint(0, int(pt.X), int(pt.Y), true)
+	}
+	b64, err := h.captureMonitorRegionJPEG(bounds, -1, -1, false)
+	return b64, bounds, err
+}
+
+func (h *WindowsHost) CaptureDesktopJPEG() (string, error) {
+	b64, _, err := h.CaptureActiveMonitorJPEG()
+	return b64, err
+}
+
+func (h *WindowsHost) captureMonitorRegionJPEG(bounds ScreenBounds, markScreenX, markScreenY int, drawRing bool) (string, error) {
+	srcW, srcH := bounds.Width, bounds.Height
 	if srcW <= 0 || srcH <= 0 {
-		return "", errors.New("could not read desktop dimensions")
+		return "", errors.New("could not read monitor dimensions")
 	}
 
 	hdcScreen, _, _ := procGetDC.Call(0)
@@ -1054,7 +1138,7 @@ func (h *WindowsHost) CaptureDesktopJPEG() (string, error) {
 	oldObj, _, _ := procSelectObject.Call(hdcMem, hBmp)
 	defer procSelectObject.Call(hdcMem, oldObj)
 
-	procBitBlt.Call(hdcMem, 0, 0, uintptr(srcW), uintptr(srcH), hdcScreen, 0, 0, srccopy)
+	procBitBlt.Call(hdcMem, 0, 0, uintptr(srcW), uintptr(srcH), hdcScreen, uintptr(bounds.Left), uintptr(bounds.Top), srccopy)
 
 	var bi bitmapInfo
 	bi.bmiHeader.biSize = uint32(unsafe.Sizeof(bi.bmiHeader))
@@ -1071,9 +1155,9 @@ func (h *WindowsHost) CaptureDesktopJPEG() (string, error) {
 	}
 
 	dstW, dstH := srcW, srcH
-	if dstW > 768 {
-		dstH = dstH * 768 / dstW
-		dstW = 768
+	if dstW > 896 {
+		dstH = dstH * 896 / dstW
+		dstW = 896
 	}
 	img := image.NewRGBA(image.Rect(0, 0, dstW, dstH))
 	for y := 0; y < dstH; y++ {
@@ -1085,8 +1169,33 @@ func (h *WindowsHost) CaptureDesktopJPEG() (string, error) {
 		}
 	}
 
+	if drawRing {
+		relMX := markScreenX - bounds.Left
+		relMY := markScreenY - bounds.Top
+		if relMX >= 0 && relMY >= 0 && relMX < srcW && relMY < srcH {
+			cx := relMX * dstW / srcW
+			cy := relMY * dstH / srcH
+			ringCol := color.RGBA{R: 255, G: 115, B: 0, A: 255}
+			innerCol := color.RGBA{R: 255, G: 230, B: 120, A: 255}
+			for dy := -18; dy <= 18; dy++ {
+				for dx := -18; dx <= 18; dx++ {
+					d2 := dx*dx + dy*dy
+					px, py := cx+dx, cy+dy
+					if px < 0 || py < 0 || px >= dstW || py >= dstH {
+						continue
+					}
+					if d2 >= 144 && d2 <= 256 {
+						img.SetRGBA(px, py, ringCol)
+					} else if d2 <= 16 {
+						img.SetRGBA(px, py, innerCol)
+					}
+				}
+			}
+		}
+	}
+
 	var out bytes.Buffer
-	if err := jpeg.Encode(&out, img, &jpeg.Options{Quality: 68}); err != nil {
+	if err := jpeg.Encode(&out, img, &jpeg.Options{Quality: 70}); err != nil {
 		return "", err
 	}
 	return base64.StdEncoding.EncodeToString(out.Bytes()), nil
@@ -1288,92 +1397,14 @@ func (h *WindowsHost) GetActiveAppName() string {
 	return getWindowProcessName(fg)
 }
 
-func (h *WindowsHost) captureAnnotatedJPEG(markX, markY int) (string, error) {
-	sw, _, _ := procGetSystemMetrics.Call(smCXScreen)
-	sh, _, _ := procGetSystemMetrics.Call(smCYScreen)
-	srcW, srcH := int(sw), int(sh)
-	if srcW <= 0 || srcH <= 0 {
-		return "", errors.New("could not read desktop dimensions")
-	}
-
-	hdcScreen, _, _ := procGetDC.Call(0)
-	if hdcScreen == 0 {
-		return "", errors.New("GetDC failed")
-	}
-	defer procReleaseDC.Call(0, hdcScreen)
-
-	hdcMem, _, _ := procCreateCompatibleDC.Call(hdcScreen)
-	if hdcMem == 0 {
-		return "", errors.New("CreateCompatibleDC failed")
-	}
-	defer procDeleteDC.Call(hdcMem)
-
-	hBmp, _, _ := procCreateCompatibleBitmap.Call(hdcScreen, uintptr(srcW), uintptr(srcH))
-	if hBmp == 0 {
-		return "", errors.New("CreateCompatibleBitmap failed")
-	}
-	defer procDeleteObject.Call(hBmp)
-
-	oldObj, _, _ := procSelectObject.Call(hdcMem, hBmp)
-	defer procSelectObject.Call(hdcMem, oldObj)
-	procBitBlt.Call(hdcMem, 0, 0, uintptr(srcW), uintptr(srcH), hdcScreen, 0, 0, srccopy)
-
-	var bi bitmapInfo
-	bi.bmiHeader.biSize = uint32(unsafe.Sizeof(bi.bmiHeader))
-	bi.bmiHeader.biWidth = int32(srcW)
-	bi.bmiHeader.biHeight = -int32(srcH)
-	bi.bmiHeader.biPlanes = 1
-	bi.bmiHeader.biBitCount = 32
-	bi.bmiHeader.biCompression = biRGB
-
-	buf := make([]byte, srcW*srcH*4)
-	r, _, _ := procGetDIBits.Call(hdcMem, hBmp, 0, uintptr(srcH), uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&bi)), dibRGBColors)
-	if r == 0 {
-		return "", errors.New("GetDIBits failed")
-	}
-
-	dstW, dstH := srcW, srcH
-	if dstW > 768 {
-		dstH = dstH * 768 / dstW
-		dstW = 768
-	}
-	img := image.NewRGBA(image.Rect(0, 0, dstW, dstH))
-	for y := 0; y < dstH; y++ {
-		sy := y * srcH / dstH
-		for x := 0; x < dstW; x++ {
-			sx := x * srcW / dstW
-			off := (sy*srcW + sx) * 4
-			img.SetRGBA(x, y, color.RGBA{R: buf[off+2], G: buf[off+1], B: buf[off], A: 255})
-		}
-	}
-
-	// Draw glowing orange click-target ring so Gemini Vision sees the exact button clicked
+func (h *WindowsHost) captureAnnotatedJPEG(fg uintptr, markX, markY int) (string, error) {
+	var bounds ScreenBounds
 	if markX >= 0 && markY >= 0 {
-		cx := markX * dstW / srcW
-		cy := markY * dstH / srcH
-		ringCol := color.RGBA{R: 255, G: 115, B: 0, A: 255}
-		innerCol := color.RGBA{R: 255, G: 230, B: 120, A: 255}
-		for dy := -18; dy <= 18; dy++ {
-			for dx := -18; dx <= 18; dx++ {
-				d2 := dx*dx + dy*dy
-				px, py := cx+dx, cy+dy
-				if px < 0 || py < 0 || px >= dstW || py >= dstH {
-					continue
-				}
-				if d2 >= 144 && d2 <= 256 {
-					img.SetRGBA(px, py, ringCol)
-				} else if d2 <= 16 {
-					img.SetRGBA(px, py, innerCol)
-				}
-			}
-		}
+		bounds = getMonitorRectForWindowOrPoint(0, markX, markY, true)
+	} else {
+		bounds = getMonitorRectForWindowOrPoint(fg, 0, 0, false)
 	}
-
-	var out bytes.Buffer
-	if err := jpeg.Encode(&out, img, &jpeg.Options{Quality: 68}); err != nil {
-		return "", err
-	}
-	return base64.StdEncoding.EncodeToString(out.Bytes()), nil
+	return h.captureMonitorRegionJPEG(bounds, markX, markY, markX >= 0 && markY >= 0)
 }
 
 func isKeyDown(vk uintptr) bool {
@@ -1382,11 +1413,12 @@ func isKeyDown(vk uintptr) bool {
 }
 
 func (h *WindowsHost) WatchUserSteps(stopCh <-chan struct{}, onStep func(RecordedAction)) {
-	ticker := time.NewTicker(60 * time.Millisecond)
+	ticker := time.NewTicker(55 * time.Millisecond)
 	defer ticker.Stop()
 
 	var prevL, prevR bool
 	var lastClickAt time.Time
+	var lastClickX, lastClickY int32
 	var lastHotkeyAt time.Time
 	var lastTitleAt time.Time
 	lastWindowTitle := ""
@@ -1422,39 +1454,48 @@ func (h *WindowsHost) WatchUserSteps(stopCh <-chan struct{}, onStep func(Recorde
 			now := time.Now()
 			ts := now.Format("15:04:05")
 
-			// 1. Detect Left/Right Mouse Clicks (rising edge)
+			// 1. Detect Left, Double-Click, and Right Mouse Clicks across any monitor
 			curL := isKeyDown(0x01)
 			curR := isKeyDown(0x02)
-			if ((curL && !prevL) || (curR && !prevR)) && now.Sub(lastClickAt) > 280*time.Millisecond {
-				lastClickAt = now
+			if (curL && !prevL) || (curR && !prevR) {
 				var pt point
 				procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
-				relX := float64(pt.X-wr.Left) / winW
-				relY := float64(pt.Y-wr.Top) / winH
-				if relX >= -0.05 && relX <= 1.05 && relY >= -0.05 && relY <= 1.05 {
-					kind := "click"
-					if curR && !prevR {
-						kind = "right_click"
+				isRight := curR && !prevR
+				isDbl := !isRight && now.Sub(lastClickAt) <= 380*time.Millisecond &&
+					math.Abs(float64(pt.X-lastClickX)) <= 14 && math.Abs(float64(pt.Y-lastClickY)) <= 14
+
+				if isDbl || now.Sub(lastClickAt) > 260*time.Millisecond {
+					lastClickAt = now
+					lastClickX, lastClickY = pt.X, pt.Y
+					relX := float64(pt.X-wr.Left) / winW
+					relY := float64(pt.Y-wr.Top) / winH
+					if relX >= -0.05 && relX <= 1.05 && relY >= -0.05 && relY <= 1.05 {
+						kind := "click"
+						if isRight {
+							kind = "right_click"
+						} else if isDbl {
+							kind = "double_click"
+						}
+						shot, _ := h.captureAnnotatedJPEG(fg, int(pt.X), int(pt.Y))
+						onStep(RecordedAction{
+							Timestamp:   ts,
+							Kind:        kind,
+							AppName:     appName,
+							WindowTitle: title,
+							RelX:        relX,
+							RelY:        relY,
+							ScreenX:     int(pt.X),
+							ScreenY:     int(pt.Y),
+							Screenshot:  shot,
+						})
+						lastWindowTitle = title
+						lastTitleAt = now
 					}
-					shot, _ := h.captureAnnotatedJPEG(int(pt.X), int(pt.Y))
-					onStep(RecordedAction{
-						Timestamp:   ts,
-						Kind:        kind,
-						AppName:     appName,
-						WindowTitle: title,
-						RelX:        relX,
-						RelY:        relY,
-						ScreenX:     int(pt.X),
-						ScreenY:     int(pt.Y),
-						Screenshot:  shot,
-					})
-					lastWindowTitle = title
-					lastTitleAt = now
 				}
 			}
 			prevL, prevR = curL, curR
 
-			// 2. Detect Modifier Shortcuts ONLY (Ctrl+..., Alt+..., F1..F12) — never raw passwords/typing
+			// 2. Detect Modifier Shortcuts ONLY (Ctrl+..., Alt+...) — never raw passwords/typing
 			if now.Sub(lastHotkeyAt) > 400*time.Millisecond {
 				ctrl := isKeyDown(0x11)
 				alt := isKeyDown(0x12)
@@ -1475,7 +1516,7 @@ func (h *WindowsHost) WatchUserSteps(stopCh <-chan struct{}, onStep func(Recorde
 							parts = append(parts, string(rune(vk)))
 							shortcut := strings.Join(parts, "+")
 							lastHotkeyAt = now
-							shot, _ := h.captureAnnotatedJPEG(-1, -1)
+							shot, _ := h.captureAnnotatedJPEG(fg, -1, -1)
 							onStep(RecordedAction{
 								Timestamp:   ts,
 								Kind:        "hotkey",
@@ -1494,7 +1535,7 @@ func (h *WindowsHost) WatchUserSteps(stopCh <-chan struct{}, onStep func(Recorde
 			if title != "" && title != lastWindowTitle && now.Sub(lastTitleAt) > 1500*time.Millisecond {
 				lastWindowTitle = title
 				lastTitleAt = now
-				shot, _ := h.captureAnnotatedJPEG(-1, -1)
+				shot, _ := h.captureAnnotatedJPEG(fg, -1, -1)
 				onStep(RecordedAction{
 					Timestamp:   ts,
 					Kind:        "window_switch",
@@ -1534,28 +1575,191 @@ func sendShortcutCombo(shortcut string) {
 	}
 }
 
+func (h *WindowsHost) focusAppWindow(appName, titleHint string) uintptr {
+	targetApp := strings.ToLower(strings.TrimSpace(appName))
+	targetHint := strings.ToLower(strings.TrimSpace(titleHint))
+	if targetApp == "" && targetHint == "" {
+		return 0
+	}
+	var found uintptr
+	cb := syscall.NewCallback(func(hwnd, lParam uintptr) uintptr {
+		if hwnd == 0 || hwnd == h.hwnd {
+			return 1
+		}
+		vis, _, _ := procIsWindowVisible.Call(hwnd)
+		if vis == 0 {
+			return 1
+		}
+		procName := strings.ToLower(getWindowProcessName(hwnd))
+		if procName == "" || procName == "lavistoagent" {
+			return 1
+		}
+		buf := make([]uint16, 256)
+		n, _, _ := procGetWindowTextW.Call(hwnd, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+		winTitle := strings.ToLower(windows.UTF16ToString(buf[:n]))
+		if winTitle == "" {
+			return 1
+		}
+		if (targetApp != "" && (strings.Contains(procName, targetApp) || strings.Contains(targetApp, procName))) ||
+			(targetHint != "" && strings.Contains(winTitle, targetHint)) {
+			found = hwnd
+			return 0
+		}
+		return 1
+	})
+	procEnumWindows.Call(cb, 0)
+	if found != 0 {
+		procShowWindow.Call(found, swRestore)
+		procSetForegroundWindow.Call(found)
+	}
+	return found
+}
+
+// Click-through transparent pulsing golden spotlight overlay ("Show Me Where to Click")
+const spotlightClassName = "LavistoSpotlightOverlay"
+
+var (
+	spotlightOnce  sync.Once
+	spotlightPhase int
+)
+
+type paintStruct struct {
+	hdc         uintptr
+	fErase      int32
+	rcPaint     rect
+	fRestore    int32
+	fIncUpdate  int32
+	rgbReserved [32]byte
+}
+
+func spotlightWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
+	const wmPaint = 0x000F
+	if msg == wmPaint {
+		var ps paintStruct
+		hdc, _, _ := procBeginPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
+		if hdc != 0 {
+			nullBrush, _, _ := procGetStockObject.Call(5) // NULL_BRUSH
+			oldBrush, _, _ := procSelectObject.Call(hdc, nullBrush)
+
+			// Outer pulsing amber halo (BGR: 0x0062A9F5)
+			pad := 6 + (spotlightPhase%4)*3
+			penOuter, _, _ := procCreatePen.Call(0, 5, 0x0062A9F5)
+			oldPen, _, _ := procSelectObject.Call(hdc, penOuter)
+			procEllipse.Call(hdc, uintptr(pad), uintptr(pad), uintptr(96-pad), uintptr(96-pad))
+
+			// Bright inner golden ring (BGR: 0x004DD3FC)
+			penInner, _, _ := procCreatePen.Call(0, 3, 0x004DD3FC)
+			procSelectObject.Call(hdc, penInner)
+			procEllipse.Call(hdc, 22, 22, 74, 74)
+
+			procSelectObject.Call(hdc, oldPen)
+			procSelectObject.Call(hdc, oldBrush)
+			procDeleteObject.Call(penOuter)
+			procDeleteObject.Call(penInner)
+			procEndPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
+		}
+		return 0
+	}
+	r, _, _ := procDefWindowProcW.Call(hwnd, msg, wParam, lParam)
+	return r
+}
+
+func (h *WindowsHost) ShowSpotlight(screenX, screenY int) {
+	go func() {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+
+		hInst, _, _ := procGetModuleHandleW.Call(0)
+		clsPtr, _ := windows.UTF16PtrFromString(spotlightClassName)
+		blackBrush, _, _ := procCreateSolidBrush.Call(0x00000000)
+
+		spotlightOnce.Do(func() {
+			wc := wndClassExW{
+				cbSize:        uint32(unsafe.Sizeof(wndClassExW{})),
+				lpfnWndProc:   syscall.NewCallback(spotlightWndProc),
+				hInstance:     hInst,
+				hbrBackground: blackBrush,
+				lpszClassName: clsPtr,
+			}
+			procRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc)))
+		})
+
+		const size = 96
+		exStyle := uintptr(wsExLayered | wsExTransparent | wsExTopMost | wsExToolWindow)
+		hwnd, _, _ := procCreateWindowExW.Call(
+			exStyle,
+			uintptr(unsafe.Pointer(clsPtr)),
+			0,
+			wsPopup|wsVisible,
+			uintptr(screenX-size/2), uintptr(screenY-size/2), size, size,
+			0, 0, hInst, 0,
+		)
+		if hwnd == 0 {
+			return
+		}
+		defer procDestroyWindow.Call(hwnd)
+
+		// Pure black pixels become 100% transparent, rings stay glowing & click-through
+		procSetLayeredWindowAttributes.Call(hwnd, 0x00000000, 240, lwaColorKey|lwaAlpha)
+		procShowWindow.Call(hwnd, 4) // SW_SHOWNOACTIVATE
+
+		for step := 0; step < 18; step++ {
+			spotlightPhase = step
+			procInvalidateRect.Call(hwnd, 0, 1)
+			procUpdateWindow.Call(hwnd)
+			time.Sleep(200 * time.Millisecond)
+		}
+	}()
+}
+
+func (h *WindowsHost) ClickAt(screenX, screenY int, doubleClick bool) error {
+	h.ShowSpotlight(screenX, screenY)
+	time.Sleep(240 * time.Millisecond)
+	procSetCursorPos.Call(uintptr(screenX), uintptr(screenY))
+	time.Sleep(120 * time.Millisecond)
+	procMouseEvent.Call(0x0002, 0, 0, 0, 0)
+	procMouseEvent.Call(0x0004, 0, 0, 0, 0)
+	if doubleClick {
+		time.Sleep(60 * time.Millisecond)
+		procMouseEvent.Call(0x0002, 0, 0, 0, 0)
+		procMouseEvent.Call(0x0004, 0, 0, 0, 0)
+	}
+	return nil
+}
+
 func (h *WindowsHost) ReplayWorkflowActions(wf LearnedWorkflow, stopCh <-chan struct{}, onProgress func(string)) error {
-	// Wait 1.5s so user's target app is focused
-	time.Sleep(1500 * time.Millisecond)
+	// Automatically bring the learned app window into focus first!
+	targetHwnd := h.focusAppWindow(wf.AppName, wf.WindowHint)
+	if targetHwnd != 0 {
+		onProgress("Focused " + wf.AppName + " — starting replay (ESC to stop)")
+		time.Sleep(700 * time.Millisecond)
+	} else {
+		onProgress("Starting replay in 1.2s — click target app (ESC to stop)")
+		time.Sleep(1200 * time.Millisecond)
+	}
+
 	for i, act := range wf.Actions {
 		select {
 		case <-stopCh:
 			return errors.New("replay stopped")
 		default:
 		}
-		if isKeyDown(0x1B) { // ESC emergency abort
+		if isKeyDown(0x1B) {
 			return errors.New("replay aborted with ESC")
 		}
 		if act.Kind == "window_switch" {
 			continue
 		}
 
-		onProgress("Step " + string(rune('0'+((i+1)%10))) + ": " + act.Kind + " in " + act.AppName + " (ESC to stop)")
+		onProgress("Step " + strconv.Itoa(i+1) + "/" + strconv.Itoa(len(wf.Actions)) + ": " + act.Kind + " in " + act.AppName + " (ESC to stop)")
 
 		if act.Kind == "hotkey" && act.Shortcut != "" {
 			sendShortcutCombo(act.Shortcut)
-		} else if act.Kind == "click" || act.Kind == "right_click" {
+		} else if act.Kind == "click" || act.Kind == "double_click" || act.Kind == "right_click" {
 			fg, _, _ := procGetForegroundWindow.Call()
+			if (fg == 0 || fg == h.hwnd) && targetHwnd != 0 {
+				fg = targetHwnd
+			}
 			var wr rect
 			if fg != 0 && fg != h.hwnd {
 				procGetWindowRect.Call(fg, uintptr(unsafe.Pointer(&wr)))
@@ -1566,18 +1770,23 @@ func (h *WindowsHost) ReplayWorkflowActions(wf LearnedWorkflow, stopCh <-chan st
 				tx = wr.Left + int32(act.RelX*float64(wr.Right-wr.Left))
 				ty = wr.Top + int32(act.RelY*float64(wr.Bottom-wr.Top))
 			}
+			h.ShowSpotlight(int(tx), int(ty))
 			procSetCursorPos.Call(uintptr(tx), uintptr(ty))
-			time.Sleep(180 * time.Millisecond)
+			time.Sleep(220 * time.Millisecond)
 			if act.Kind == "right_click" {
-				procMouseEvent.Call(0x0008, 0, 0, 0, 0) // MOUSEEVENTF_RIGHTDOWN
-				procMouseEvent.Call(0x0010, 0, 0, 0, 0) // MOUSEEVENTF_RIGHTUP
+				procMouseEvent.Call(0x0008, 0, 0, 0, 0)
+				procMouseEvent.Call(0x0010, 0, 0, 0, 0)
 			} else {
-				procMouseEvent.Call(0x0002, 0, 0, 0, 0) // MOUSEEVENTF_LEFTDOWN
-				procMouseEvent.Call(0x0004, 0, 0, 0, 0) // MOUSEEVENTF_LEFTUP
+				procMouseEvent.Call(0x0002, 0, 0, 0, 0)
+				procMouseEvent.Call(0x0004, 0, 0, 0, 0)
+				if act.Kind == "double_click" {
+					time.Sleep(60 * time.Millisecond)
+					procMouseEvent.Call(0x0002, 0, 0, 0, 0)
+					procMouseEvent.Call(0x0004, 0, 0, 0, 0)
+				}
 			}
 		}
 
-		// Smooth human-paced pause with responsive ESC polling
 		for step := 0; step < 10; step++ {
 			select {
 			case <-stopCh:
@@ -1592,4 +1801,5 @@ func (h *WindowsHost) ReplayWorkflowActions(wf LearnedWorkflow, stopCh <-chan st
 	}
 	return nil
 }
+
 
