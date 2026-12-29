@@ -9,7 +9,7 @@ import (
 	"sync"
 )
 
-const AppVersion = "2.1.0"
+const AppVersion = "2.2.0"
 
 type AppConfig struct {
 	APIKey                string `json:"apiKey"`
@@ -20,6 +20,7 @@ type AppConfig struct {
 	AlwaysOnTop           bool   `json:"alwaysOnTop"`
 	FramelessFloating     bool   `json:"framelessFloating"`
 	ReplaceCopilot        bool   `json:"replaceCopilot"`
+	AllowUIControl        bool   `json:"allowUIControl"`
 	Opacity               int    `json:"opacity"` // 45..100
 	AutoConnect           bool   `json:"autoConnect"`
 	CameraEnabled         bool   `json:"cameraEnabled"`

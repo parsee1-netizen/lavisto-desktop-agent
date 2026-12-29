@@ -34,8 +34,34 @@ func (h *LinuxDevHost) SetOpacity(percent int)       { log.Printf("[dev] SetOpac
 func (h *LinuxDevHost) StartDrag()                   {}
 func (h *LinuxDevHost) HideToTray()                  { log.Printf("[dev] HideToTray()") }
 func (h *LinuxDevHost) Quit()                        { os.Exit(0) }
-func (h *LinuxDevHost) GetActiveWindow() string      { return "Lavisto Desktop Agent (Preview)" }
+func (h *LinuxDevHost) GetActiveWindow() string         { return "Lavisto Desktop Agent (Preview)" }
+func (h *LinuxDevHost) GetActiveAppName() string        { return "DemoApp" }
 func (h *LinuxDevHost) IsMeetingActive() (bool, string) { return false, "" }
+
+func (h *LinuxDevHost) WatchUserSteps(stopCh <-chan struct{}, onStep func(RecordedAction)) {
+	// Emit 2 simulated preview steps so local Linux tests can verify Follow-Me distillation
+	onStep(RecordedAction{
+		Timestamp:   "12:00:01",
+		Kind:        "click",
+		AppName:     "DemoApp",
+		WindowTitle: "DemoApp - Workspace",
+		RelX:        0.22,
+		RelY:        0.15,
+	})
+	onStep(RecordedAction{
+		Timestamp:   "12:00:03",
+		Kind:        "hotkey",
+		AppName:     "DemoApp",
+		WindowTitle: "DemoApp - Workspace",
+		Shortcut:    "Ctrl+S",
+	})
+	<-stopCh
+}
+
+func (h *LinuxDevHost) ReplayWorkflowActions(wf LearnedWorkflow, stopCh <-chan struct{}, onProgress func(string)) error {
+	onProgress("Preview replay finished for " + wf.Title)
+	return nil
+}
 
 func (h *LinuxDevHost) CaptureDesktopJPEG() (string, error) {
 	return "", errors.New("desktop screen capture runs on Windows")

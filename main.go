@@ -10,13 +10,13 @@ import (
 func main() {
 	store := NewConfigStore()
 	assistant := NewAssistantStore(store.Dir())
+	workflows := NewWorkflowStore(store.Dir())
 	host := newPlatformHost(store)
 	if host == nil {
-		// Another instance is already running and has been brought to focus
 		return
 	}
 
-	srv := NewServer(store, assistant, host)
+	srv := NewServer(store, assistant, workflows, host)
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

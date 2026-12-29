@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"github.com/jchv/go-webview2/pkg/edge"
@@ -171,6 +172,11 @@ var (
 	procGetSystemMetrics           = modUser32.NewProc("GetSystemMetrics")
 	procGetForegroundWindow        = modUser32.NewProc("GetForegroundWindow")
 	procGetWindowTextW             = modUser32.NewProc("GetWindowTextW")
+	procGetWindowRect              = modUser32.NewProc("GetWindowRect")
+	procGetWindowThreadProcessId   = modUser32.NewProc("GetWindowThreadProcessId")
+	procGetAsyncKeyState           = modUser32.NewProc("GetAsyncKeyState")
+	procSetCursorPos               = modUser32.NewProc("SetCursorPos")
+	procMouseEvent                 = modUser32.NewProc("mouse_event")
 	procRegisterHotKey             = modUser32.NewProc("RegisterHotKey")
 	procUnregisterHotKey           = modUser32.NewProc("UnregisterHotKey")
 	procCreatePopupMenu            = modUser32.NewProc("CreatePopupMenu")
@@ -1253,3 +1259,337 @@ func platformSetAutoStart(enabled bool) error {
 	}
 	return k.SetStringValue("LavistoDesktopAgent", `"`+exePath+`"`)
 }
+
+func getWindowProcessName(hwnd uintptr) string {
+	if hwnd == 0 {
+		return ""
+	}
+	var pid uint32
+	procGetWindowThreadProcessId.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
+	if pid == 0 {
+		return ""
+	}
+	hProc, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+	if err != nil {
+		return ""
+	}
+	defer windows.CloseHandle(hProc)
+	buf := make([]uint16, 512)
+	size := uint32(len(buf))
+	if err := windows.QueryFullProcessImageName(hProc, 0, &buf[0], &size); err != nil {
+		return ""
+	}
+	base := filepath.Base(windows.UTF16ToString(buf[:size]))
+	return strings.TrimSuffix(base, filepath.Ext(base))
+}
+
+func (h *WindowsHost) GetActiveAppName() string {
+	fg, _, _ := procGetForegroundWindow.Call()
+	return getWindowProcessName(fg)
+}
+
+func (h *WindowsHost) captureAnnotatedJPEG(markX, markY int) (string, error) {
+	sw, _, _ := procGetSystemMetrics.Call(smCXScreen)
+	sh, _, _ := procGetSystemMetrics.Call(smCYScreen)
+	srcW, srcH := int(sw), int(sh)
+	if srcW <= 0 || srcH <= 0 {
+		return "", errors.New("could not read desktop dimensions")
+	}
+
+	hdcScreen, _, _ := procGetDC.Call(0)
+	if hdcScreen == 0 {
+		return "", errors.New("GetDC failed")
+	}
+	defer procReleaseDC.Call(0, hdcScreen)
+
+	hdcMem, _, _ := procCreateCompatibleDC.Call(hdcScreen)
+	if hdcMem == 0 {
+		return "", errors.New("CreateCompatibleDC failed")
+	}
+	defer procDeleteDC.Call(hdcMem)
+
+	hBmp, _, _ := procCreateCompatibleBitmap.Call(hdcScreen, uintptr(srcW), uintptr(srcH))
+	if hBmp == 0 {
+		return "", errors.New("CreateCompatibleBitmap failed")
+	}
+	defer procDeleteObject.Call(hBmp)
+
+	oldObj, _, _ := procSelectObject.Call(hdcMem, hBmp)
+	defer procSelectObject.Call(hdcMem, oldObj)
+	procBitBlt.Call(hdcMem, 0, 0, uintptr(srcW), uintptr(srcH), hdcScreen, 0, 0, srccopy)
+
+	var bi bitmapInfo
+	bi.bmiHeader.biSize = uint32(unsafe.Sizeof(bi.bmiHeader))
+	bi.bmiHeader.biWidth = int32(srcW)
+	bi.bmiHeader.biHeight = -int32(srcH)
+	bi.bmiHeader.biPlanes = 1
+	bi.bmiHeader.biBitCount = 32
+	bi.bmiHeader.biCompression = biRGB
+
+	buf := make([]byte, srcW*srcH*4)
+	r, _, _ := procGetDIBits.Call(hdcMem, hBmp, 0, uintptr(srcH), uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&bi)), dibRGBColors)
+	if r == 0 {
+		return "", errors.New("GetDIBits failed")
+	}
+
+	dstW, dstH := srcW, srcH
+	if dstW > 768 {
+		dstH = dstH * 768 / dstW
+		dstW = 768
+	}
+	img := image.NewRGBA(image.Rect(0, 0, dstW, dstH))
+	for y := 0; y < dstH; y++ {
+		sy := y * srcH / dstH
+		for x := 0; x < dstW; x++ {
+			sx := x * srcW / dstW
+			off := (sy*srcW + sx) * 4
+			img.SetRGBA(x, y, color.RGBA{R: buf[off+2], G: buf[off+1], B: buf[off], A: 255})
+		}
+	}
+
+	// Draw glowing orange click-target ring so Gemini Vision sees the exact button clicked
+	if markX >= 0 && markY >= 0 {
+		cx := markX * dstW / srcW
+		cy := markY * dstH / srcH
+		ringCol := color.RGBA{R: 255, G: 115, B: 0, A: 255}
+		innerCol := color.RGBA{R: 255, G: 230, B: 120, A: 255}
+		for dy := -18; dy <= 18; dy++ {
+			for dx := -18; dx <= 18; dx++ {
+				d2 := dx*dx + dy*dy
+				px, py := cx+dx, cy+dy
+				if px < 0 || py < 0 || px >= dstW || py >= dstH {
+					continue
+				}
+				if d2 >= 144 && d2 <= 256 {
+					img.SetRGBA(px, py, ringCol)
+				} else if d2 <= 16 {
+					img.SetRGBA(px, py, innerCol)
+				}
+			}
+		}
+	}
+
+	var out bytes.Buffer
+	if err := jpeg.Encode(&out, img, &jpeg.Options{Quality: 68}); err != nil {
+		return "", err
+	}
+	return base64.StdEncoding.EncodeToString(out.Bytes()), nil
+}
+
+func isKeyDown(vk uintptr) bool {
+	r, _, _ := procGetAsyncKeyState.Call(vk)
+	return (r & 0x8000) != 0
+}
+
+func (h *WindowsHost) WatchUserSteps(stopCh <-chan struct{}, onStep func(RecordedAction)) {
+	ticker := time.NewTicker(60 * time.Millisecond)
+	defer ticker.Stop()
+
+	var prevL, prevR bool
+	var lastClickAt time.Time
+	var lastHotkeyAt time.Time
+	var lastTitleAt time.Time
+	lastWindowTitle := ""
+
+	for {
+		select {
+		case <-stopCh:
+			return
+		case <-ticker.C:
+			fg, _, _ := procGetForegroundWindow.Call()
+			if fg == 0 || fg == h.hwnd {
+				prevL = isKeyDown(0x01)
+				prevR = isKeyDown(0x02)
+				continue
+			}
+
+			appName := getWindowProcessName(fg)
+			if strings.EqualFold(appName, "LavistoAgent") {
+				continue
+			}
+			title := h.GetActiveWindow()
+			var wr rect
+			procGetWindowRect.Call(fg, uintptr(unsafe.Pointer(&wr)))
+			winW := float64(wr.Right - wr.Left)
+			winH := float64(wr.Bottom - wr.Top)
+			if winW < 10 {
+				winW = 1
+			}
+			if winH < 10 {
+				winH = 1
+			}
+
+			now := time.Now()
+			ts := now.Format("15:04:05")
+
+			// 1. Detect Left/Right Mouse Clicks (rising edge)
+			curL := isKeyDown(0x01)
+			curR := isKeyDown(0x02)
+			if ((curL && !prevL) || (curR && !prevR)) && now.Sub(lastClickAt) > 280*time.Millisecond {
+				lastClickAt = now
+				var pt point
+				procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
+				relX := float64(pt.X-wr.Left) / winW
+				relY := float64(pt.Y-wr.Top) / winH
+				if relX >= -0.05 && relX <= 1.05 && relY >= -0.05 && relY <= 1.05 {
+					kind := "click"
+					if curR && !prevR {
+						kind = "right_click"
+					}
+					shot, _ := h.captureAnnotatedJPEG(int(pt.X), int(pt.Y))
+					onStep(RecordedAction{
+						Timestamp:   ts,
+						Kind:        kind,
+						AppName:     appName,
+						WindowTitle: title,
+						RelX:        relX,
+						RelY:        relY,
+						ScreenX:     int(pt.X),
+						ScreenY:     int(pt.Y),
+						Screenshot:  shot,
+					})
+					lastWindowTitle = title
+					lastTitleAt = now
+				}
+			}
+			prevL, prevR = curL, curR
+
+			// 2. Detect Modifier Shortcuts ONLY (Ctrl+..., Alt+..., F1..F12) — never raw passwords/typing
+			if now.Sub(lastHotkeyAt) > 400*time.Millisecond {
+				ctrl := isKeyDown(0x11)
+				alt := isKeyDown(0x12)
+				shift := isKeyDown(0x10)
+				if ctrl || alt {
+					for vk := uintptr('A'); vk <= uintptr('Z'); vk++ {
+						if isKeyDown(vk) {
+							parts := []string{}
+							if ctrl {
+								parts = append(parts, "Ctrl")
+							}
+							if alt {
+								parts = append(parts, "Alt")
+							}
+							if shift {
+								parts = append(parts, "Shift")
+							}
+							parts = append(parts, string(rune(vk)))
+							shortcut := strings.Join(parts, "+")
+							lastHotkeyAt = now
+							shot, _ := h.captureAnnotatedJPEG(-1, -1)
+							onStep(RecordedAction{
+								Timestamp:   ts,
+								Kind:        "hotkey",
+								AppName:     appName,
+								WindowTitle: title,
+								Shortcut:    shortcut,
+								Screenshot:  shot,
+							})
+							break
+						}
+					}
+				}
+			}
+
+			// 3. Detect meaningful App/Tab/Dialog switch
+			if title != "" && title != lastWindowTitle && now.Sub(lastTitleAt) > 1500*time.Millisecond {
+				lastWindowTitle = title
+				lastTitleAt = now
+				shot, _ := h.captureAnnotatedJPEG(-1, -1)
+				onStep(RecordedAction{
+					Timestamp:   ts,
+					Kind:        "window_switch",
+					AppName:     appName,
+					WindowTitle: title,
+					Screenshot:  shot,
+				})
+			}
+		}
+	}
+}
+
+func sendShortcutCombo(shortcut string) {
+	parts := strings.Split(strings.ToUpper(shortcut), "+")
+	var vks []uintptr
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		switch p {
+		case "CTRL":
+			vks = append(vks, 0x11)
+		case "ALT":
+			vks = append(vks, 0x12)
+		case "SHIFT":
+			vks = append(vks, 0x10)
+		default:
+			if len(p) == 1 && ((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= '0' && p[0] <= '9')) {
+				vks = append(vks, uintptr(p[0]))
+			}
+		}
+	}
+	for _, vk := range vks {
+		procKeybdEvent.Call(vk, 0, 0, 0)
+	}
+	time.Sleep(40 * time.Millisecond)
+	for i := len(vks) - 1; i >= 0; i-- {
+		procKeybdEvent.Call(vks[i], 0, keyeventfKeyUp, 0)
+	}
+}
+
+func (h *WindowsHost) ReplayWorkflowActions(wf LearnedWorkflow, stopCh <-chan struct{}, onProgress func(string)) error {
+	// Wait 1.5s so user's target app is focused
+	time.Sleep(1500 * time.Millisecond)
+	for i, act := range wf.Actions {
+		select {
+		case <-stopCh:
+			return errors.New("replay stopped")
+		default:
+		}
+		if isKeyDown(0x1B) { // ESC emergency abort
+			return errors.New("replay aborted with ESC")
+		}
+		if act.Kind == "window_switch" {
+			continue
+		}
+
+		onProgress("Step " + string(rune('0'+((i+1)%10))) + ": " + act.Kind + " in " + act.AppName + " (ESC to stop)")
+
+		if act.Kind == "hotkey" && act.Shortcut != "" {
+			sendShortcutCombo(act.Shortcut)
+		} else if act.Kind == "click" || act.Kind == "right_click" {
+			fg, _, _ := procGetForegroundWindow.Call()
+			var wr rect
+			if fg != 0 && fg != h.hwnd {
+				procGetWindowRect.Call(fg, uintptr(unsafe.Pointer(&wr)))
+			}
+			tx := int32(act.ScreenX)
+			ty := int32(act.ScreenY)
+			if wr.Right-wr.Left > 50 && wr.Bottom-wr.Top > 50 && act.RelX >= 0 && act.RelX <= 1 && act.RelY >= 0 && act.RelY <= 1 {
+				tx = wr.Left + int32(act.RelX*float64(wr.Right-wr.Left))
+				ty = wr.Top + int32(act.RelY*float64(wr.Bottom-wr.Top))
+			}
+			procSetCursorPos.Call(uintptr(tx), uintptr(ty))
+			time.Sleep(180 * time.Millisecond)
+			if act.Kind == "right_click" {
+				procMouseEvent.Call(0x0008, 0, 0, 0, 0) // MOUSEEVENTF_RIGHTDOWN
+				procMouseEvent.Call(0x0010, 0, 0, 0, 0) // MOUSEEVENTF_RIGHTUP
+			} else {
+				procMouseEvent.Call(0x0002, 0, 0, 0, 0) // MOUSEEVENTF_LEFTDOWN
+				procMouseEvent.Call(0x0004, 0, 0, 0, 0) // MOUSEEVENTF_LEFTUP
+			}
+		}
+
+		// Smooth human-paced pause with responsive ESC polling
+		for step := 0; step < 10; step++ {
+			select {
+			case <-stopCh:
+				return errors.New("replay stopped")
+			default:
+			}
+			if isKeyDown(0x1B) {
+				return errors.New("replay aborted with ESC")
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+	return nil
+}
+

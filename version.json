@@ -1,5 +1,5 @@
 {
-  "version": "2.1.0",
+  "version": "2.2.0",
   "downloadUrl": "https://github.com/parsee1-netizen/lavisto-desktop-agent/raw/main/Lavisto-Agent-Setup.exe",
-  "notes": "Windows Copilot Takeover (hides built-in Copilot, binds Win+C and hardware Copilot key Win+Shift+F23 to Lavisto), right-edge Copilot Side-Dock mode, and native Windows OS voice controls (Dark/Light mode, Window Snap, Lock Screen, Wi-Fi/Bluetooth/Display/Sound settings, Snipping Tool)."
+  "notes": "Follow-Me App Learning (Lavisto watches your clicks, shortcuts, and annotated screens in any unfamiliar app, distills a reusable step-by-step skill with Gemini Helium vision, recognizes the app whenever you open it, guides you by voice, and optionally replays your steps with ESC emergency stop)."
 }

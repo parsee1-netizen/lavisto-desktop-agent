@@ -25,6 +25,7 @@ const (
 type Server struct {
 	store     *ConfigStore
 	assistant *AssistantStore
+	workflows *WorkflowStore
 	host      DesktopHost
 	http      *http.Client
 }
@@ -38,6 +39,7 @@ type DesktopHost interface {
 	HideToTray()
 	Quit()
 	GetActiveWindow() string
+	GetActiveAppName() string
 	IsMeetingActive() (bool, string)
 	CaptureDesktopJPEG() (string, error)
 	OpenTarget(target string, extraApproved []string) error
@@ -47,6 +49,8 @@ type DesktopHost interface {
 	WindowsSystemControl(action string) error
 	SetCopilotTakeover(enable bool) (map[string]any, error)
 	GetCopilotStatus() map[string]any
+	WatchUserSteps(stopCh <-chan struct{}, onStep func(RecordedAction))
+	ReplayWorkflowActions(wf LearnedWorkflow, stopCh <-chan struct{}, onProgress func(string)) error
 }
 
 type AdvisorPreset struct {
@@ -89,12 +93,13 @@ var builtinAdvisors = []AdvisorPreset{
 	},
 }
 
-func NewServer(store *ConfigStore, assistant *AssistantStore, host DesktopHost) *Server {
+func NewServer(store *ConfigStore, assistant *AssistantStore, workflows *WorkflowStore, host DesktopHost) *Server {
 	return &Server{
 		store:     store,
 		assistant: assistant,
+		workflows: workflows,
 		host:      host,
-		http:      &http.Client{Timeout: 25 * time.Second},
+		http:      &http.Client{Timeout: 45 * time.Second},
 	}
 }
 
@@ -153,6 +158,14 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/reminders", s.handleReminders)
 	mux.HandleFunc("/api/reminders/due", s.handleDueReminders)
 	mux.HandleFunc("/api/notes", s.handleNotes)
+
+	// Follow-Me App Learning & Reusable Workflows
+	mux.HandleFunc("/api/learn/start", s.handleLearnStart)
+	mux.HandleFunc("/api/learn/stop", s.handleLearnStop)
+	mux.HandleFunc("/api/learn/status", s.handleLearnStatus)
+	mux.HandleFunc("/api/workflows", s.handleWorkflows)
+	mux.HandleFunc("/api/workflows/replay", s.handleWorkflowReplay)
+	mux.HandleFunc("/api/workflows/stop-replay", s.handleWorkflowStopReplay)
 
 	// 1-Click Auto-Update check
 	mux.HandleFunc("/api/update/check", s.handleUpdateCheck)
@@ -227,6 +240,9 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 		}
 		if v, ok := patch["framelessFloating"].(bool); ok {
 			c.FramelessFloating = v
+		}
+		if v, ok := patch["allowUIControl"].(bool); ok {
+			c.AllowUIControl = v
 		}
 		if v, ok := patch["opacity"].(float64); ok {
 			c.Opacity = int(v)
@@ -393,7 +409,8 @@ func (s *Server) resolvePersona(cfg AppConfig) (string, string) {
 		prompt += "\n\nProactive Vision is ON: If you clearly see the user wave at you, hold an object up to the camera to show you, or return to their desk after being away, greet them or comment briefly and naturally."
 	}
 	prompt += s.assistant.FormatMemoriesForPrompt()
-	prompt += "\n\nDesktop Agent Superpowers (Windows): You are running inside Lavisto Desktop Agent on the user's PC. Use these tools whenever helpful: get_active_window, capture_desktop_screen, read_clipboard (when they ask about what they copied), copy_to_clipboard, open_url_or_app (URLs, folders, or desktop apps), media_control (play_pause, next_track, prev_track, volume_up, volume_down, volume_mute), remember_fact & forget_fact (for personal facts/preferences they want remembered across days), set_reminder (for timed spoken reminders or focus timers), and save_note (to save voice notes or tasks to Documents/Lavisto Notes). If you receive a message starting with [REMINDER DUE NOW], speak the reminder aloud warmly and clearly right away."
+	prompt += s.workflows.FormatWorkflowsForPrompt()
+	prompt += "\n\nWindows Copilot & App-Learning Superpowers: You are Lavisto, the user's primary Windows desktop AI agent replacing built-in Windows Copilot. If the user opens an unfamiliar app and wants you to follow their steps and learn how they use it, call start_learning_app to watch their clicks, shortcuts, and screens, then call stop_learning_app when they finish to save a reusable step-by-step workflow for that app. Next time they open that app, use your learned workflow to guide them or call replay_learned_workflow if they ask you to perform the steps for them (requires Allow UI Control ON). You also have: get_active_window, capture_desktop_screen, read_clipboard, copy_to_clipboard, open_url_or_app, media_control, windows_system_control, remember_fact, forget_fact, set_reminder, and save_note. If you receive [REMINDER DUE NOW], speak the reminder aloud immediately."
 	return prompt, voice
 }
 
@@ -540,6 +557,51 @@ func (s *Server) handleLiveSession(w http.ResponseWriter, r *http.Request) {
 				"required": []string{"title", "content"},
 			},
 		},
+		{
+			"type":        "function",
+			"name":        "start_learning_app",
+			"description": "Starts Follow-Me Learning Mode so Lavisto watches the user's clicks, shortcuts, and screens in any Windows app to learn how they use it.",
+			"parameters": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"goal": map[string]any{"type": "string", "description": "Optional goal or task name the user is demonstrating"},
+				},
+			},
+		},
+		{
+			"type":        "function",
+			"name":        "stop_learning_app",
+			"description": "Stops Follow-Me Learning Mode, visually analyzes the recorded steps, and saves a reusable learned workflow for that app.",
+			"parameters": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"title": map[string]any{"type": "string", "description": "Optional name for the saved workflow"},
+				},
+			},
+		},
+		{
+			"type":        "function",
+			"name":        "list_learned_workflows",
+			"description": "Lists saved workflows Lavisto has previously learned for the current app or all apps.",
+			"parameters": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"app_name": map[string]any{"type": "string", "description": "Optional app name filter"},
+				},
+			},
+		},
+		{
+			"type":        "function",
+			"name":        "replay_learned_workflow",
+			"description": "Replays a previously learned app workflow by executing its recorded clicks and shortcuts (only works if the user enabled Allow UI Control).",
+			"parameters": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"workflow_id": map[string]any{"type": "string", "description": "The ID of the learned workflow to replay"},
+				},
+				"required": []string{"workflow_id"},
+			},
+		},
 	}
 
 	createBody := map[string]any{
@@ -624,16 +686,22 @@ func (s *Server) handleActiveWindow(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleDesktopStatus(w http.ResponseWriter, r *http.Request) {
 	title := ""
+	appName := ""
 	inMeeting := false
 	meetingApp := ""
 	if s.host != nil {
 		title = s.host.GetActiveWindow()
+		appName = s.host.GetActiveAppName()
 		inMeeting, meetingApp = s.host.IsMeetingActive()
 	}
+	matched := s.workflows.MatchForApp(appName, title)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"activeWindow": title,
-		"inMeeting":    inMeeting,
-		"meetingApp":   meetingApp,
+		"activeWindow":     title,
+		"activeApp":        appName,
+		"inMeeting":        inMeeting,
+		"meetingApp":       meetingApp,
+		"matchedWorkflows": matched,
+		"learnStatus":      s.workflows.Status(),
 	})
 }
 
@@ -1045,3 +1113,89 @@ func (s *Server) handleUpdateCheck(w http.ResponseWriter, r *http.Request) {
 		"notes":           meta.Notes,
 	})
 }
+
+func (s *Server) handleLearnStart(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	var req struct {
+		Goal string `json:"goal"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	st := s.workflows.StartLearning(req.Goal, s.host)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "status": st})
+}
+
+func (s *Server) handleLearnStop(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	var req struct {
+		Title string `json:"title"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	wf, err := s.workflows.StopAndDistill(req.Title, s.store.Get().APIKey, s.http)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "workflow": wf})
+}
+
+func (s *Server) handleLearnStatus(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.workflows.Status())
+}
+
+func (s *Server) handleWorkflows(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		appFilter := strings.TrimSpace(r.URL.Query().Get("app"))
+		if appFilter != "" {
+			writeJSON(w, http.StatusOK, map[string]any{"items": s.workflows.MatchForApp(appFilter, appFilter)})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"items": s.workflows.List()})
+	case http.MethodDelete:
+		var req struct {
+			ID string `json:"id"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		ok := s.workflows.Delete(req.ID)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": ok})
+	default:
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+	}
+}
+
+func (s *Server) handleWorkflowReplay(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	if !s.store.Get().AllowUIControl {
+		writeJSON(w, http.StatusForbidden, map[string]string{
+			"error": "UI Control is currently OFF for safety. Turn ON 'Allow Lavisto to Click & Replay Steps' in Studio → Learn & Skills first.",
+		})
+		return
+	}
+	var req struct {
+		ID string `json:"id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.ID == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "workflow id is required"})
+		return
+	}
+	if err := s.workflows.StartReplay(req.ID, s.host); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleWorkflowStopReplay(w http.ResponseWriter, r *http.Request) {
+	s.workflows.StopReplay()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+

@@ -298,6 +298,12 @@ html, body {
   color: #a7f3d0;
 }
 
+.badge-red {
+  background: rgba(239, 68, 68, 0.26);
+  border: 1px solid rgba(248, 113, 113, 0.55);
+  color: #fecaca;
+}
+
 /* Webcam PiP */
 .webcam-pip {
   position: absolute;
@@ -658,7 +664,8 @@ body[data-mode="studio"] .studio-pane {
 /* Mini Mode refinements */
 body[data-mode="mini"] .brand-name,
 body[data-mode="mini"] .chat-bar,
-body[data-mode="mini"] #btn-screen {
+body[data-mode="mini"] #btn-screen,
+body[data-mode="mini"] #btn-learn {
   display: none;
 }
 

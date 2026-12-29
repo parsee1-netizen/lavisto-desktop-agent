@@ -16,6 +16,8 @@ const els = {
   statusBadge: document.getElementById("status-badge"),
   statusText: document.getElementById("status-text"),
 
+  badgeLearning: document.getElementById("badge-learning"),
+  badgeKnownApp: document.getElementById("badge-known-app"),
   badgeScreenWatch: document.getElementById("badge-screen-watch"),
   badgeMeetingMute: document.getElementById("badge-meeting-mute"),
   badgePtt: document.getElementById("badge-ptt"),
@@ -39,6 +41,7 @@ const els = {
   btnMic: document.getElementById("btn-mic"),
   btnCam: document.getElementById("btn-cam"),
   btnScreen: document.getElementById("btn-screen"),
+  btnLearn: document.getElementById("btn-learn"),
 
   chatForm: document.getElementById("chat-form"),
   chatInput: document.getElementById("chat-input"),
@@ -53,7 +56,12 @@ const els = {
   inputWakeword: document.getElementById("input-wakeword"),
   customPrompt: document.getElementById("custom-prompt"),
 
-  // Studio Tab 2: Memory, Reminders & Notes
+  // Studio Tab 2: Learned Skills, Memory, Reminders & Notes
+  learnStepCounter: document.getElementById("learn-step-counter"),
+  learnGoalInput: document.getElementById("learn-goal-input"),
+  btnLearnStudio: document.getElementById("btn-learn-studio"),
+  toggleUiControl: document.getElementById("toggle-ui-control"),
+  workflowList: document.getElementById("workflow-list"),
   memoryCount: document.getElementById("memory-count"),
   memoryForm: document.getElementById("memory-form"),
   memoryInput: document.getElementById("memory-input"),
@@ -113,6 +121,8 @@ const state = {
   micEnabled: true,
   camEnabled: true,
   screenWatch: false,
+  learningActive: false,
+  learningSaving: false,
   meetingMuted: false,
   meetingApp: "",
   pttHeld: false,
@@ -796,27 +806,150 @@ async function pollDueReminders() {
   } catch {}
 }
 
-async function pollDesktopStatus() {
-  if (!state.config?.autoMuteMeetings) {
-    if (state.meetingMuted) {
-      state.meetingMuted = false;
-      state.meetingApp = "";
-      applyEffectiveMicState();
-    }
-    return;
+function updateLearnUI(learnStatus) {
+  const active = !!learnStatus?.active;
+  const replaying = !!learnStatus?.replaying;
+  state.learningActive = active;
+  els.btnLearn.classList.toggle("active-glow", active);
+  els.badgeLearning.classList.toggle("hidden", !active && !replaying);
+  if (replaying) {
+    els.badgeLearning.textContent = learnStatus.replayStatus || "REPLAYING · ESC TO STOP";
+  } else if (active) {
+    const appPart = learnStatus.targetApp ? ` (${learnStatus.targetApp})` : "";
+    els.badgeLearning.textContent = `FOLLOWING STEPS · ${learnStatus.stepCount || 0}${appPart}`;
   }
+  if (els.learnStepCounter) {
+    els.learnStepCounter.textContent = active
+      ? `Recording (${learnStatus.stepCount || 0} steps)`
+      : (state.learningSaving ? "Analyzing steps..." : "Idle");
+  }
+  if (els.btnLearnStudio) {
+    els.btnLearnStudio.textContent = active ? "Stop & Save Skill" : (state.learningSaving ? "Learning..." : "Start Following");
+    els.btnLearnStudio.disabled = state.learningSaving;
+  }
+}
+
+async function loadWorkflowsUI() {
+  try {
+    const data = await api("/api/workflows");
+    const items = data.items || [];
+    els.workflowList.innerHTML = "";
+    if (!items.length) {
+      els.workflowList.innerHTML = `<div class="empty-state">No learned apps yet — open any app and tap Start Following!</div>`;
+      return;
+    }
+    for (const wf of items.slice().reverse()) {
+      const card = document.createElement("div");
+      card.className = "list-card";
+      const stepsPreview = (wf.steps || []).slice(0, 3).map((s, i) => `${i + 1}. ${s}`).join(" · ");
+      card.innerHTML = `
+        <div class="list-card-body">
+          <div class="list-card-title"></div>
+          <div class="list-card-sub"></div>
+          <div class="chip-row" style="margin-top:6px;">
+            <button class="chip-btn btn-wf-guide" type="button">Guide Me</button>
+            <button class="chip-btn btn-wf-replay" type="button">Replay</button>
+          </div>
+        </div>
+        <button class="del-btn" type="button" title="Forget workflow">&times;</button>
+      `;
+      card.querySelector(".list-card-title").textContent = `${wf.appName}: ${wf.title}`;
+      card.querySelector(".list-card-sub").textContent = stepsPreview || wf.summary;
+      card.querySelector(".btn-wf-guide").addEventListener("click", async () => {
+        if (!state.isLive || !state.session) await startLiveSession();
+        if (state.session) {
+          await state.session.send({
+            event_type: "input",
+            content: [{ type: "text", text: `Please walk me step-by-step through my learned workflow "${wf.title}" for ${wf.appName}. Here are the steps you learned: ${(wf.steps || []).join(" | ")}` }],
+            mode: "immediate",
+          });
+          showToolToast(`Guiding you through ${wf.title}`);
+        }
+      });
+      card.querySelector(".btn-wf-replay").addEventListener("click", async () => {
+        try {
+          await api("/api/workflows/replay", { method: "POST", body: JSON.stringify({ id: wf.id }) });
+          showToolToast(`Replaying ${wf.title} — press ESC anytime to stop`);
+        } catch (err) {
+          showError(err.message);
+        }
+      });
+      card.querySelector(".del-btn").addEventListener("click", async () => {
+        await api("/api/workflows", { method: "DELETE", body: JSON.stringify({ id: wf.id }) }).catch(() => {});
+        loadWorkflowsUI();
+      });
+      els.workflowList.appendChild(card);
+    }
+  } catch {}
+}
+
+async function startLearningFlow(goalOverride) {
+  const goal = (goalOverride ?? els.learnGoalInput?.value ?? "").trim();
+  try {
+    const res = await api("/api/learn/start", { method: "POST", body: JSON.stringify({ goal }) });
+    updateLearnUI(res.status);
+    showToolToast("Following your steps — switch to your app and click through!");
+    return res.status;
+  } catch (err) {
+    showError(err.message);
+    return null;
+  }
+}
+
+async function stopLearningFlow(titleOverride) {
+  const title = (titleOverride ?? els.learnGoalInput?.value ?? "").trim();
+  state.learningSaving = true;
+  updateLearnUI({ active: false });
+  showToolToast("Analyzing your steps with Gemini Vision...");
+  try {
+    const res = await api("/api/learn/stop", { method: "POST", body: JSON.stringify({ title }) });
+    state.learningSaving = false;
+    updateLearnUI({ active: false });
+    if (els.learnGoalInput) els.learnGoalInput.value = "";
+    loadWorkflowsUI();
+    showToolToast(`Learned "${res.workflow?.title}" (${res.workflow?.steps?.length || 0} steps)!`);
+    return res.workflow;
+  } catch (err) {
+    state.learningSaving = false;
+    updateLearnUI({ active: false });
+    showError(err.message);
+    return null;
+  }
+}
+
+async function pollDesktopStatus() {
   try {
     const st = await api("/api/desktop/status");
+
+    // 1. Update Follow-Me Learning & Replay status badges live
+    if (st.learnStatus) {
+      updateLearnUI(st.learnStatus);
+    }
+
+    // 2. Show automatic badge when user opens an app Lavisto has learned before
+    const matched = st.matchedWorkflows || [];
+    if (matched.length > 0 && st.activeApp && !state.learningActive) {
+      els.badgeKnownApp.textContent = `KNOWS ${st.activeApp.toUpperCase()} (${matched.length})`;
+      els.badgeKnownApp.classList.remove("hidden");
+    } else {
+      els.badgeKnownApp.classList.add("hidden");
+    }
+
+    // 3. Auto-mute in meetings
+    if (!state.config?.autoMuteMeetings) {
+      if (state.meetingMuted) {
+        state.meetingMuted = false;
+        state.meetingApp = "";
+        applyEffectiveMicState();
+      }
+      return;
+    }
     const was = state.meetingMuted;
     state.meetingMuted = !!st.inMeeting;
     state.meetingApp = st.meetingApp || "";
     if (was !== state.meetingMuted) {
       applyEffectiveMicState();
-      if (state.meetingMuted) {
-        showToolToast(`Auto-muted for ${state.meetingApp}`);
-      } else {
-        showToolToast("Meeting ended — Lavisto mic resumed");
-      }
+      showToolToast(state.meetingMuted ? `Auto-muted for ${state.meetingApp}` : "Meeting ended — Lavisto mic resumed");
     }
   } catch {}
 }
@@ -829,8 +962,8 @@ async function handleFunctionCall(ev) {
   try {
     if (name === "get_active_window") {
       showToolToast("Checking your active Windows app...");
-      const data = await api("/api/desktop/active-window");
-      result = { active_window_title: data.title || "Windows Desktop" };
+      const data = await api("/api/desktop/status");
+      result = { active_window_title: data.activeWindow || "Windows Desktop", active_app: data.activeApp || "" };
     } else if (name === "capture_desktop_screen") {
       showToolToast("Looking at your Windows screen...");
       const shot = await api("/api/desktop/screenshot");
@@ -890,6 +1023,26 @@ async function handleFunctionCall(ev) {
       const res = await api("/api/notes", { method: "POST", body: JSON.stringify({ title, content, category }) });
       loadNotesUI();
       result = { ok: true, saved_file: res.note?.filename };
+    } else if (name === "start_learning_app") {
+      const st = await startLearningFlow(args?.goal || "");
+      result = { ok: !!st, status: st, note: "Now watching user's clicks, shortcuts, and app screens. Ask them to go ahead and show you their steps, and tell you when done." };
+    } else if (name === "stop_learning_app") {
+      const wf = await stopLearningFlow(args?.title || "");
+      if (!wf) {
+        isError = true;
+        result = { error: "Could not save workflow (no steps recorded yet)." };
+      } else {
+        result = { ok: true, workflow: { id: wf.id, appName: wf.appName, title: wf.title, summary: wf.summary, steps: wf.steps } };
+      }
+    } else if (name === "list_learned_workflows") {
+      const appFilter = args?.app_name ? `?app=${encodeURIComponent(args.app_name)}` : "";
+      const res = await api(`/api/workflows${appFilter}`);
+      result = { ok: true, workflows: res.items || [] };
+    } else if (name === "replay_learned_workflow") {
+      const wfId = args?.workflow_id || "";
+      await api("/api/workflows/replay", { method: "POST", body: JSON.stringify({ id: wfId }) });
+      showToolToast("Replaying learned workflow (press ESC to stop)");
+      result = { ok: true, note: "Workflow replay started. Tell the user they can press ESC anytime to stop." };
     } else {
       isError = true;
       result = { error: `Unknown tool: ${name}` };
@@ -1122,6 +1275,14 @@ els.btnMic.addEventListener("click", toggleMic);
 els.btnCam.addEventListener("click", toggleCamera);
 els.webcamPip.addEventListener("click", toggleCamera);
 els.btnScreen.addEventListener("click", toggleScreenWatch);
+els.btnLearn.addEventListener("click", () => (state.learningActive ? stopLearningFlow() : startLearningFlow()));
+els.btnLearnStudio.addEventListener("click", () => (state.learningActive ? stopLearningFlow() : startLearningFlow()));
+els.toggleUiControl.addEventListener("change", () => {
+  const allowUIControl = els.toggleUiControl.checked;
+  state.config.allowUIControl = allowUIControl;
+  api("/api/config", { method: "POST", body: JSON.stringify({ allowUIControl }) }).catch(() => {});
+  showToolToast(allowUIControl ? "UI Replay enabled (press ESC anytime to stop)" : "UI Replay disabled (Voice Coaching only)");
+});
 
 els.chatForm.addEventListener("submit", async (e) => {
   e.preventDefault();
@@ -1253,6 +1414,7 @@ for (const btn of document.querySelectorAll(".tab-btn")) {
     document.querySelectorAll(".tab-btn").forEach((b) => b.classList.toggle("active", b === btn));
     document.querySelectorAll(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === `tab-${target}`));
     if (target === "memory") {
+      loadWorkflowsUI();
       loadMemoryUI();
       loadRemindersUI();
       loadNotesUI();
@@ -1482,6 +1644,7 @@ async function boot() {
     els.btnPin.classList.toggle("active", !!data.config.alwaysOnTop);
     els.toggleFrameless.checked = data.config.framelessFloating !== false;
     els.toggleCopilotTakeover.checked = !!data.config.replaceCopilot;
+    els.toggleUiControl.checked = !!data.config.allowUIControl;
     api("/api/desktop/copilot").then(updateCopilotPill).catch(() => {});
     els.sliderOpacity.value = String(data.config.opacity || 100);
     els.opacityVal.textContent = `${data.config.opacity || 100}%`;
@@ -1499,12 +1662,13 @@ async function boot() {
     updateLiveButton();
     renderCaptions();
     renderTranscript();
+    loadWorkflowsUI();
     loadMemoryUI();
     loadRemindersUI();
     loadNotesUI();
     refreshMediaDevices();
 
-    state.desktopPollTimer = setInterval(pollDesktopStatus, 3000);
+    state.desktopPollTimer = setInterval(pollDesktopStatus, 1500);
     state.reminderPollTimer = setInterval(pollDueReminders, 2000);
     setTimeout(() => checkUpdates(true), 4000);
 
