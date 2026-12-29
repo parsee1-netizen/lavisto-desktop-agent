@@ -20,7 +20,7 @@ var embeddedWeb embed.FS
 const (
 	githubRepo       = "parsee1-netizen/lavisto-desktop-agent"
 	updateVersionURL = "https://raw.githubusercontent.com/parsee1-netizen/lavisto-desktop-agent/main/version.json"
-	installerRawURL  = "https://github.com/parsee1-netizen/lavisto-desktop-agent/raw/main/Lavisto-Agent-Setup.exe"
+	installerRawURL  = "https://github.com/parsee1-netizen/lavisto-desktop-agent/raw/main/Lavisto-Agent-Setup.msi"
 )
 
 type Server struct {

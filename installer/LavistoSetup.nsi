@@ -1,6 +1,6 @@
-; Lavisto Desktop Agent — Real Windows Installer (NSIS Modern UI 2)
+; Lavisto Desktop Agent — Clean Windows Installer (NSIS Modern UI 2)
 Unicode True
-SetCompressor /SOLID lzma
+SetCompressor zlib
 
 !include "MUI2.nsh"
 !include "x64.nsh"
@@ -8,7 +8,7 @@ SetCompressor /SOLID lzma
 !define APP_NAME "Lavisto Desktop Agent"
 !define APP_EXE "LavistoAgent.exe"
 !define APP_PUBLISHER "Lavisto"
-!define APP_VERSION "2.5.0"
+!define APP_VERSION "2.5.1"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\LavistoDesktopAgent"
 !define RUN_KEY "Software\Microsoft\Windows\CurrentVersion\Run"
 
@@ -18,7 +18,7 @@ InstallDir "$LOCALAPPDATA\Lavisto Desktop Agent"
 InstallDirRegKey HKCU "${UNINSTALL_KEY}" "InstallLocation"
 RequestExecutionLevel user
 
-VIProductVersion "2.5.0.0"
+VIProductVersion "2.5.1.0"
 VIAddVersionKey "ProductName" "${APP_NAME}"
 VIAddVersionKey "CompanyName" "${APP_PUBLISHER}"
 VIAddVersionKey "FileDescription" "${APP_NAME} Installer"
@@ -37,7 +37,7 @@ VIAddVersionKey "LegalCopyright" "Lavisto"
 !define MUI_HEADERIMAGE_BITMAP "header.bmp"
 
 !define MUI_WELCOMEPAGE_TITLE "Welcome to ${APP_NAME} Setup"
-!define MUI_WELCOMEPAGE_TEXT "This wizard will install ${APP_NAME} on your Windows desktop.$\r$\n$\r$\nYour real-photo AI companion stays right inside your desktop with live camera vision, real-time voice conversation, Always-on-Top floating modes, and System Tray quick access (Ctrl+Shift+L).$\r$\n$\r$\nClick Next to continue."
+!define MUI_WELCOMEPAGE_TEXT "This wizard will install ${APP_NAME} on your Windows desktop.$\r$\n$\r$\nYour real-photo AI companion stays right inside your desktop with live camera vision, real-time voice conversation, Paint & App Coach, Always-on-Top floating modes, and System Tray quick access (Ctrl+Shift+L).$\r$\n$\r$\nClick Next to continue."
 
 !define MUI_FINISHPAGE_RUN "$INSTDIR\${APP_EXE}"
 !define MUI_FINISHPAGE_RUN_TEXT "Launch ${APP_NAME} now"
@@ -54,44 +54,18 @@ VIAddVersionKey "LegalCopyright" "Lavisto"
 
 !insertmacro MUI_LANGUAGE "English"
 
-Function CheckAndInstallWebView2
-  ; Check HKLM 64-bit / 32-bit and HKCU for Microsoft Edge WebView2 Runtime
-  SetRegView 64
-  ReadRegStr $0 HKLM "SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}" "pv"
-  StrCmp $0 "" 0 WebView2Found
-
-  SetRegView 32
-  ReadRegStr $0 HKLM "SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}" "pv"
-  StrCmp $0 "" 0 WebView2Found
-
-  SetRegView 64
-  ReadRegStr $0 HKCU "SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}" "pv"
-  StrCmp $0 "" 0 WebView2Found
-
-  DetailPrint "Installing Microsoft Edge WebView2 Runtime..."
-  nsExec::ExecToLog 'curl.exe -sSL -o "$TEMP\MicrosoftEdgeWebview2Setup.exe" "https://go.microsoft.com/fwlink/p/?LinkId=2124703"'
-  IfFileExists "$TEMP\MicrosoftEdgeWebview2Setup.exe" 0 WebView2Found
-  ExecWait '"$TEMP\MicrosoftEdgeWebview2Setup.exe" /silent /install'
-  Delete "$TEMP\MicrosoftEdgeWebview2Setup.exe"
-
-  WebView2Found:
-    DetailPrint "Microsoft Edge WebView2 Runtime is ready."
-FunctionEnd
-
 Section "Install"
   SetOutPath "$INSTDIR"
 
-  ; Gracefully close any running instance before upgrading
-  nsExec::ExecToStack 'taskkill /F /IM ${APP_EXE}'
-  Pop $0
-  Pop $1
+  ; Politely close any running Lavisto window via standard WM_CLOSE (no external shell commands)
+  FindWindow $0 "LavistoDesktopAgentWindow" ""
+  StrCmp $0 0 +3
+  SendMessage $0 16 0 0
+  Sleep 700
 
   ; Install native Windows binary and icon
   File "..\dist\${APP_EXE}"
   File "lavisto.ico"
-
-  ; Ensure WebView2 Runtime is present (already built into Windows 10/11)
-  Call CheckAndInstallWebView2
 
   ; Create Uninstaller
   WriteUninstaller "$INSTDIR\Uninstall.exe"
@@ -114,13 +88,14 @@ Section "Install"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "QuietUninstallString" '"$INSTDIR\Uninstall.exe" /S'
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoModify" 1
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoRepair" 1
-  WriteRegDWORD HKCU "${UNINSTALL_KEY}" "EstimatedSize" 9500
+  WriteRegDWORD HKCU "${UNINSTALL_KEY}" "EstimatedSize" 14500
 SectionEnd
 
 Section "Uninstall"
-  nsExec::ExecToStack 'taskkill /F /IM ${APP_EXE}'
-  Pop $0
-  Pop $1
+  FindWindow $0 "LavistoDesktopAgentWindow" ""
+  StrCmp $0 0 +3
+  SendMessage $0 16 0 0
+  Sleep 700
 
   Delete "$INSTDIR\${APP_EXE}"
   Delete "$INSTDIR\lavisto.ico"

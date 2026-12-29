@@ -11,7 +11,6 @@ import (
 	"image/jpeg"
 	"math"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -907,12 +906,6 @@ func (h *WindowsHost) Run(appURL string) {
 	}
 }
 
-func runHiddenCmd(name string, args ...string) {
-	cmd := exec.Command(name, args...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
-	_ = cmd.Run()
-}
-
 func (h *WindowsHost) GetCopilotStatus() map[string]any {
 	return map[string]any{
 		"enabled":              h.replaceCopilot,
@@ -946,8 +939,6 @@ func (h *WindowsHost) SetCopilotTakeover(enable bool) (map[string]any, error) {
 	}
 
 	if enable {
-		// Gracefully close Microsoft Copilot app if currently running so Lavisto owns Win+C & Copilot key
-		runHiddenCmd("taskkill", "/F", "/IM", "Copilot.exe")
 		_ = platformSetAutoStart(true)
 	}
 

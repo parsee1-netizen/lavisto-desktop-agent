@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product
+    Id="*"
+    Name="Lavisto Desktop Agent"
+    Language="1033"
+    Version="2.5.1"
+    Manufacturer="Lavisto"
+    UpgradeCode="8A6E4F12-3D2B-4B9E-9A55-7F41C2B8E901">
+
+    <Package
+      InstallerVersion="405"
+      Compressed="yes"
+      InstallScope="perUser"
+      Description="Lavisto Desktop Agent — Native Windows Live AI Companion"
+      Comments="Installs Lavisto Desktop Agent for the current Windows user." />
+
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Lavisto Desktop Agent is already installed." />
+    <Media Id="1" Cabinet="lavisto.cab" EmbedCab="yes" />
+
+    <Icon Id="LavistoIcon.ico" SourceFile="installer/lavisto.ico" />
+    <Property Id="ARPPRODUCTICON" Value="LavistoIcon.ico" />
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="LocalAppDataFolder">
+        <Directory Id="INSTALLDIR" Name="Lavisto Desktop Agent">
+          <Component Id="MainExecutable" Guid="B7F2A11C-5E44-4A8D-9C12-4A9E7D312201" Win64="yes">
+            <File Id="LavistoAgentExe" Name="LavistoAgent.exe" Source="dist/LavistoAgent.exe" KeyPath="yes" />
+            <File Id="LavistoIconFile" Name="lavisto.ico" Source="installer/lavisto.ico" />
+          </Component>
+        </Directory>
+      </Directory>
+
+      <Directory Id="ProgramMenuFolder">
+        <Directory Id="AppProgramMenuDir" Name="Lavisto Desktop Agent">
+          <Component Id="StartMenuShortcuts" Guid="C8A3B22D-6F55-4B9E-AD23-5B0F8E423302" Win64="yes">
+            <Shortcut
+              Id="StartMenuShortcut"
+              Name="Lavisto Desktop Agent"
+              Description="Launch Lavisto Desktop Agent"
+              Target="[INSTALLDIR]LavistoAgent.exe"
+              WorkingDirectory="INSTALLDIR"
+              Icon="LavistoIcon.ico" />
+            <RemoveFolder Id="CleanStartMenuFolder" On="uninstall" />
+            <RegistryValue Root="HKCU" Key="Software\Lavisto\DesktopAgent" Name="installed" Type="integer" Value="1" KeyPath="yes" />
+          </Component>
+        </Directory>
+      </Directory>
+
+      <Directory Id="DesktopFolder">
+        <Component Id="DesktopShortcutComp" Guid="D9B4C33E-7066-4CAF-BE34-6C109F534403" Win64="yes">
+          <Shortcut
+            Id="DesktopShortcut"
+            Name="Lavisto Desktop Agent"
+            Description="Launch Lavisto Desktop Agent"
+            Target="[INSTALLDIR]LavistoAgent.exe"
+            WorkingDirectory="INSTALLDIR"
+            Icon="LavistoIcon.ico" />
+          <RegistryValue Root="HKCU" Key="Software\Lavisto\DesktopAgent" Name="desktop_shortcut" Type="integer" Value="1" KeyPath="yes" />
+        </Component>
+      </Directory>
+    </Directory>
+
+    <Feature Id="ProductFeature" Title="Lavisto Desktop Agent" Level="1">
+      <ComponentRef Id="MainExecutable" />
+      <ComponentRef Id="StartMenuShortcuts" />
+      <ComponentRef Id="DesktopShortcutComp" />
+    </Feature>
+  </Product>
+</Wix>

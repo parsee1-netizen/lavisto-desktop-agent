@@ -1,5 +1,5 @@
 {
-  "version": "2.5.0",
-  "downloadUrl": "https://github.com/parsee1-netizen/lavisto-desktop-agent/raw/main/Lavisto-Agent-Setup.exe",
-  "notes": "Hands-Free Voice Typing into any Windows app (full Unicode for English, Persian, Arabic, etc.), Drag-and-Drop PDF/Image/Document Q&A (drop any file onto Lavisto for instant spoken summaries & follow-up Q&A), and Scheduled Daily Morning Voice Briefings."
+  "version": "2.5.1",
+  "downloadUrl": "https://github.com/parsee1-netizen/lavisto-desktop-agent/raw/main/Lavisto-Agent-Setup.msi",
+  "notes": "Antivirus false-positive fix: switched to native Windows MSI installer (no NSIS stub, no solid LZMA packing, no curl/taskkill scripts), unstripped Go binary, and embedded Windows 10/11 UAC manifest."
 }
