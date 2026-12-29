@@ -332,7 +332,9 @@ function renderAdvisorCards() {
         <small>${adv.role}</small>
       </div>
     `;
-    btn.addEventListener("click", () => {
+    btn.addEventListener("click", async () => {
+      const prevAdvisor = state.config.advisorId;
+      const prevVoice = state.config.voice;
       state.config.advisorId = adv.id;
       if (adv.voice && adv.id !== "custom") {
         state.config.voice = adv.voice;
@@ -340,6 +342,25 @@ function renderAdvisorCards() {
       }
       renderAdvisorCards();
       loadAvatarPortrait();
+
+      try {
+        await api("/api/config", {
+          method: "POST",
+          body: JSON.stringify({
+            advisorId: state.config.advisorId,
+            voice: state.config.voice,
+          }),
+        });
+        if (state.isLive && (prevAdvisor !== state.config.advisorId || prevVoice !== state.config.voice)) {
+          showToolToast(`Switching to ${adv.name} (${state.config.voice} voice)...`);
+          await stopLiveSession();
+          await startLiveSession(false);
+        } else {
+          showToolToast(`Selected ${adv.name} (${state.config.voice} voice)`);
+        }
+      } catch (err) {
+        showError(err.message);
+      }
     });
     els.advisorGrid.appendChild(btn);
   }
@@ -1727,6 +1748,40 @@ els.inputBriefingTime?.addEventListener("change", () => {
 els.inputBriefingTopics?.addEventListener("blur", saveBriefingSettings);
 els.btnBriefingNow?.addEventListener("click", () => {
   triggerMorningBriefing().catch((err) => showError(err.message));
+});
+
+els.selectVoice?.addEventListener("change", async () => {
+  const voice = els.selectVoice.value;
+  state.config.voice = voice;
+  try {
+    await api("/api/config", { method: "POST", body: JSON.stringify({ voice }) });
+    if (state.isLive) {
+      showToolToast(`Switching voice to ${voice}...`);
+      await stopLiveSession();
+      await startLiveSession(false);
+    } else {
+      showToolToast(`Voice set to ${voice}`);
+    }
+  } catch (err) {
+    showError(err.message);
+  }
+});
+
+els.selectLang?.addEventListener("change", async () => {
+  const language = els.selectLang.value;
+  state.config.language = language;
+  try {
+    await api("/api/config", { method: "POST", body: JSON.stringify({ language }) });
+    if (state.isLive) {
+      showToolToast(`Switching language to ${language}...`);
+      await stopLiveSession();
+      await startLiveSession(false);
+    } else {
+      showToolToast(`Language set to ${language}`);
+    }
+  } catch (err) {
+    showError(err.message);
+  }
 });
 
 els.chatForm.addEventListener("submit", async (e) => {

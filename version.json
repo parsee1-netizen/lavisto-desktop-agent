@@ -1,5 +1,5 @@
 {
-  "version": "2.5.1",
+  "version": "2.5.2",
   "downloadUrl": "https://github.com/parsee1-netizen/lavisto-desktop-agent/raw/main/Lavisto-Agent-Setup.msi",
-  "notes": "Antivirus false-positive fix: switched to native Windows MSI installer (no NSIS stub, no solid LZMA packing, no curl/taskkill scripts), unstripped Go binary, and embedded Windows 10/11 UAC manifest."
+  "notes": "Instant advisor & voice switching: clicking Maya (Warm Female - Fola), Kael (Deep Male - Charon), Elena (Soft Female - Leda), or changing the Voice/Language dropdown now immediately saves and switches the live voice automatically."
 }
