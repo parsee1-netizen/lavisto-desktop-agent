@@ -1,0 +1,4 @@
+frontend-build/node_modules/
+dist/LavistoAgent.exe
+dist/lavisto-dev
+resource_windows_amd64.syso
