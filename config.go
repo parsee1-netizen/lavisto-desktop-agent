@@ -9,7 +9,7 @@ import (
 	"sync"
 )
 
-const AppVersion = "2.5.2"
+const AppVersion = "2.5.3"
 
 type AppConfig struct {
 	APIKey                string `json:"-"`

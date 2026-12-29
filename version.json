@@ -1,5 +1,5 @@
 {
-  "version": "2.5.2",
+  "version": "2.5.3",
   "downloadUrl": "https://github.com/parsee1-netizen/lavisto-desktop-agent/raw/main/Lavisto-Agent-Setup.msi",
-  "notes": "Instant advisor & voice switching: clicking Maya (Warm Female - Fola), Kael (Deep Male - Charon), Elena (Soft Female - Leda), or changing the Voice/Language dropdown now immediately saves and switches the live voice automatically."
+  "notes": "Razor-sharp lip-sync upgrade: replaced blurry lower-face stretching with 1:1 un-stretched feathered lower-lip & chin articulation, realistic mouth opening aligned to each advisor's exact facial landmarks (Maya, Kael, Elena), and accurately positioned natural eye blinks."
 }

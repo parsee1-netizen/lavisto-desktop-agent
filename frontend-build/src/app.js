@@ -155,6 +155,9 @@ const state = {
   localBuf: null,
   voiceEnergy: 0,
   smoothEnergy: 0,
+  mouthOpen: 0,
+  lipCanvas: null,
+  lipCtx: null,
   userVoiceEnergy: 0,
   smoothUserEnergy: 0,
   blinkProgress: 0,
@@ -458,6 +461,24 @@ function sampleAnalyser(analyser, buf, prev, gain) {
 
 const barSpans = Array.from(els.voiceBars.querySelectorAll("span"));
 
+const ADVISOR_LANDMARKS = {
+  maya:  { mx: 0.500, my: 0.471, mw: 0.145, chinY: 0.548, lx: 0.415, rx: 0.568, ey: 0.354, erx: 0.044, lidRGB: "184, 134, 108" },
+  kael:  { mx: 0.488, my: 0.461, mw: 0.168, chinY: 0.556, lx: 0.402, rx: 0.562, ey: 0.334, erx: 0.046, lidRGB: "188, 138, 110" },
+  elena: { mx: 0.460, my: 0.474, mw: 0.162, chinY: 0.558, lx: 0.373, rx: 0.552, ey: 0.334, erx: 0.046, lidRGB: "198, 150, 124" },
+};
+
+function sampleSpeechMouthEnergy(analyser, buf) {
+  if (!analyser || !buf) return 0;
+  analyser.getByteFrequencyData(buf);
+  // Focus on vocal formant bands (roughly 250Hz - 3.2kHz) for responsive syllable articulation
+  let sum = 0;
+  const start = 2;
+  const end = Math.min(28, buf.length);
+  for (let i = start; i < end; i++) sum += buf[i];
+  const avg = sum / Math.max(1, (end - start) * 255);
+  return Math.min(1, Math.max(0, (avg - 0.03) * 3.1));
+}
+
 function renderAvatarLoop(now) {
   requestAnimationFrame(renderAvatarLoop);
   const w = els.avatarCanvas.width;
@@ -466,6 +487,12 @@ function renderAvatarLoop(now) {
 
   state.voiceEnergy = sampleAnalyser(state.remoteAnalyser, state.remoteBuf, state.voiceEnergy, 2.5);
   state.smoothEnergy += (state.voiceEnergy - state.smoothEnergy) * 0.25;
+
+  const rawMouth = state.isLive ? sampleSpeechMouthEnergy(state.remoteAnalyser, state.remoteBuf) : 0;
+  // Crisp fast attack on syllable onset, smooth natural close on release
+  const mouthLerp = rawMouth > state.mouthOpen ? 0.45 : 0.24;
+  state.mouthOpen += (rawMouth - state.mouthOpen) * mouthLerp;
+  if (state.mouthOpen < 0.015) state.mouthOpen = 0;
 
   state.userVoiceEnergy = sampleAnalyser(state.localAnalyser, state.localBuf, state.userVoiceEnergy, 2.0);
   state.smoothUserEnergy += (state.userVoiceEnergy - state.smoothUserEnergy) * 0.22;
@@ -495,17 +522,20 @@ function renderAvatarLoop(now) {
   ctx.fillRect(0, 0, w, h);
   if (!state.avatarLoaded) return;
 
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+
   const img = state.avatarImg;
   const imgRatio = img.width / img.height;
   const canvasRatio = w / h;
 
   const t = now * 0.001;
-  const breathY = Math.sin(t * 1.35) * (h * 0.006);
-  const nodY = listeningNod ? Math.sin(t * 4.2) * (h * 0.0055) * state.smoothUserEnergy : 0;
-  const swayX = Math.sin(t * 0.62) * (w * 0.005) + Math.sin(t * 4.4) * (w * 0.004 * state.smoothEnergy);
-  const speakLift = -state.smoothEnergy * (h * 0.008);
-  const zoom = 1 + Math.sin(t * 1.35) * 0.004 + state.smoothEnergy * 0.017;
-  const tilt = Math.sin(t * 0.52) * 0.006 + Math.sin(t * 3.8) * 0.0085 * state.smoothEnergy;
+  const breathY = Math.sin(t * 1.35) * (h * 0.005);
+  const nodY = listeningNod ? Math.sin(t * 4.2) * (h * 0.005) * state.smoothUserEnergy : 0;
+  const swayX = Math.sin(t * 0.62) * (w * 0.004) + Math.sin(t * 4.1) * (w * 0.003 * state.smoothEnergy);
+  const speakLift = -state.smoothEnergy * (h * 0.006);
+  const zoom = 1 + Math.sin(t * 1.35) * 0.0035 + state.smoothEnergy * 0.012;
+  const tilt = Math.sin(t * 0.52) * 0.005 + Math.sin(t * 3.6) * 0.0065 * state.smoothEnergy;
 
   let drawW, drawH;
   if (canvasRatio > imgRatio * 1.12) {
@@ -529,54 +559,138 @@ function renderAvatarLoop(now) {
   const finalH = drawH * zoom;
   const cx = w * 0.5 + swayX;
   const cy = h * 0.48 + breathY + speakLift + nodY;
+  const imgLeft = -finalW * 0.5;
+  const imgTop = -finalH * 0.47;
 
   ctx.save();
   ctx.translate(cx, cy);
   ctx.rotate(tilt);
-  ctx.drawImage(img, -finalW * 0.5, -finalH * 0.47, finalW, finalH);
+  ctx.drawImage(img, imgLeft, imgTop, finalW, finalH);
 
-  // Expressive multi-harmonic lower-face articulation while speaking
-  if (state.smoothEnergy > 0.045) {
-    const harmonic = 0.7 + 0.3 * Math.sin(t * 19.0);
-    const jawShift = state.smoothEnergy * harmonic * finalH * 0.009;
-    const lipTop = -finalH * 0.47 + finalH * 0.46;
-    const lipH = finalH * 0.15;
+  const advId = state.config?.advisorId || "maya";
+  const lm = ADVISOR_LANDMARKS[advId];
+
+  // Crisp 1:1 un-stretched feathered lower-lip/chin drop + realistic mouth aperture
+  if (lm && state.mouthOpen > 0.025) {
+    const open = Math.min(1, state.mouthOpen * (0.86 + 0.14 * Math.sin(t * 21.0)));
+    const mx = imgLeft + finalW * lm.mx;
+    const my = imgTop + finalH * lm.my;
+    const halfW = finalW * lm.mw * 0.5;
+    const jawDrop = open * finalH * 0.015;
+
+    // 1. Render sharp 1:1 lower-lip & chin patch on offscreen canvas with soft outer feather (ZERO stretch blur!)
+    const patchW = Math.max(24, Math.ceil(halfW * 2.55));
+    const patchH = Math.max(20, Math.ceil(finalH * (lm.chinY - lm.my + 0.032)));
+    if (!state.lipCanvas) {
+      state.lipCanvas = document.createElement("canvas");
+      state.lipCtx = state.lipCanvas.getContext("2d");
+    }
+    if (state.lipCanvas.width !== patchW || state.lipCanvas.height !== patchH) {
+      state.lipCanvas.width = patchW;
+      state.lipCanvas.height = patchH;
+    }
+    const lctx = state.lipCtx;
+    lctx.clearRect(0, 0, patchW, patchH);
+    lctx.globalCompositeOperation = "source-over";
+    lctx.imageSmoothingEnabled = true;
+    lctx.imageSmoothingQuality = "high";
+
+    const srcX = (lm.mx - (patchW / finalW) * 0.5) * img.width;
+    const srcY = lm.my * img.height;
+    const srcW = (patchW / finalW) * img.width;
+    const srcH = (patchH / finalH) * img.height;
+    lctx.drawImage(img, srcX, srcY, srcW, srcH, 0, 0, patchW, patchH);
+
+    // Feather left/right/bottom smoothly while keeping the upper lip seam crisp
+    lctx.globalCompositeOperation = "destination-in";
+    const maskGrad = lctx.createRadialGradient(
+      patchW * 0.5, patchH * 0.16, patchW * 0.16,
+      patchW * 0.5, patchH * 0.34, patchW * 0.52
+    );
+    maskGrad.addColorStop(0, "rgba(0,0,0,1)");
+    maskGrad.addColorStop(0.62, "rgba(0,0,0,0.95)");
+    maskGrad.addColorStop(1, "rgba(0,0,0,0)");
+    lctx.fillStyle = maskGrad;
+    lctx.fillRect(0, 0, patchW, patchH);
+    lctx.globalCompositeOperation = "source-over";
+
+    // Draw the un-stretched sharp chin/lower-lip shifted cleanly downward
+    ctx.drawImage(state.lipCanvas, mx - patchW * 0.5, my + jawDrop, patchW, patchH);
+
+    // 2. Crisp anatomical mouth opening tucked cleanly between upper & dropped lower lip
+    const cornerW = halfW * 0.84;
+    const upperArch = jawDrop * 0.14;
+    const lowerDip = jawDrop * 1.16;
+
     ctx.save();
     ctx.beginPath();
-    ctx.ellipse(0, lipTop + lipH * 0.5, finalW * 0.16, lipH * 0.56, 0, 0, Math.PI * 2);
-    ctx.clip();
-    ctx.drawImage(
-      img,
-      0, img.height * 0.45, img.width, img.height * 0.16,
-      -finalW * 0.5, lipTop + jawShift, finalW, lipH * (1 + state.smoothEnergy * 0.065)
+    ctx.moveTo(mx - cornerW, my + 0.5);
+    ctx.quadraticCurveTo(mx, my - upperArch, mx + cornerW, my + 0.5);
+    ctx.quadraticCurveTo(mx, my + lowerDip, mx - cornerW, my + 0.5);
+    ctx.closePath();
+
+    const cavGrad = ctx.createRadialGradient(
+      mx, my + lowerDip * 0.35, 1,
+      mx, my + lowerDip * 0.45, cornerW * 0.95
     );
+    cavGrad.addColorStop(0, "rgba(22, 7, 9, 0.96)");
+    cavGrad.addColorStop(0.75, "rgba(44, 15, 19, 0.92)");
+    cavGrad.addColorStop(1, "rgba(68, 26, 30, 0.55)");
+    ctx.fillStyle = cavGrad;
+    ctx.fill();
+
+    // Subtle warm upper-teeth hint when speaking on wider vowels
+    if (open > 0.34) {
+      ctx.clip();
+      const teethAlpha = Math.min(0.42, (open - 0.32) * 0.65);
+      const teethH = Math.max(1.2, jawDrop * 0.32);
+      const tGrad = ctx.createLinearGradient(0, my - upperArch, 0, my + teethH);
+      tGrad.addColorStop(0, `rgba(185, 168, 158, ${teethAlpha * 0.6})`);
+      tGrad.addColorStop(0.5, `rgba(232, 222, 214, ${teethAlpha})`);
+      tGrad.addColorStop(1, `rgba(210, 198, 190, ${teethAlpha * 0.7})`);
+      ctx.fillStyle = tGrad;
+      ctx.beginPath();
+      ctx.ellipse(mx, my + teethH * 0.35, cornerW * 0.48, teethH * 0.65, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
     ctx.restore();
   }
 
-  // Natural periodic soft eyelid blink animation
-  if (!state.blinking && now >= state.nextBlinkAt) {
-    state.blinking = true;
-    state.blinkProgress = 0;
-  }
-  if (state.blinking) {
-    state.blinkProgress += 0.18;
-    const amt = Math.sin(Math.min(1, state.blinkProgress) * Math.PI);
-    if (amt > 0.02) {
-      const eyeY = -finalH * 0.47 + finalH * 0.355;
-      const eyeOffset = finalW * 0.095;
-      const eyeRx = finalW * 0.046;
-      const eyeRy = finalH * 0.012 * amt;
-      ctx.save();
-      ctx.fillStyle = `rgba(38, 28, 24, ${0.42 * amt})`;
-      ctx.beginPath();
-      ctx.ellipse(-eyeOffset, eyeY, eyeRx, eyeRy, 0, 0, Math.PI * 2);
-      ctx.ellipse(eyeOffset, eyeY, eyeRx, eyeRy, 0, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
+  // Natural periodic soft eyelid blink aligned to each advisor's exact eyes
+  if (lm) {
+    if (!state.blinking && now >= state.nextBlinkAt) {
+      state.blinking = true;
+      state.blinkProgress = 0;
     }
-    if (state.blinkProgress >= 1) {
-      state.blinking = false;
-      state.nextBlinkAt = now + 2900 + Math.random() * 3400;
+    if (state.blinking) {
+      state.blinkProgress += 0.19;
+      const amt = Math.sin(Math.min(1, state.blinkProgress) * Math.PI);
+      if (amt > 0.02) {
+        const eyeY = imgTop + finalH * lm.ey;
+        const leftX = imgLeft + finalW * lm.lx;
+        const rightX = imgLeft + finalW * lm.rx;
+        const eyeRx = finalW * lm.erx;
+        const eyeRy = finalH * 0.0115 * amt;
+        ctx.save();
+        ctx.fillStyle = `rgba(${lm.lidRGB}, ${0.88 * amt})`;
+        ctx.beginPath();
+        ctx.ellipse(leftX, eyeY, eyeRx, eyeRy, 0, 0, Math.PI * 2);
+        ctx.ellipse(rightX, eyeY, eyeRx, eyeRy, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = `rgba(34, 24, 20, ${0.55 * amt})`;
+        ctx.lineWidth = Math.max(1, finalW * 0.003);
+        ctx.beginPath();
+        ctx.moveTo(leftX - eyeRx * 0.9, eyeY + eyeRy * 0.35);
+        ctx.quadraticCurveTo(leftX, eyeY + eyeRy * 0.9, leftX + eyeRx * 0.9, eyeY + eyeRy * 0.35);
+        ctx.moveTo(rightX - eyeRx * 0.9, eyeY + eyeRy * 0.35);
+        ctx.quadraticCurveTo(rightX, eyeY + eyeRy * 0.9, rightX + eyeRx * 0.9, eyeY + eyeRy * 0.35);
+        ctx.stroke();
+        ctx.restore();
+      }
+      if (state.blinkProgress >= 1) {
+        state.blinking = false;
+        state.nextBlinkAt = now + 2900 + Math.random() * 3400;
+      }
     }
   }
 
