@@ -16,31 +16,44 @@ import (
 //go:embed all:web
 var embeddedWeb embed.FS
 
+const (
+	githubRepo       = "parsee1-netizen/lavisto-desktop-agent"
+	updateVersionURL = "https://raw.githubusercontent.com/parsee1-netizen/lavisto-desktop-agent/main/version.json"
+	installerRawURL  = "https://github.com/parsee1-netizen/lavisto-desktop-agent/raw/main/Lavisto-Agent-Setup.exe"
+)
+
 type Server struct {
-	store *ConfigStore
-	host  DesktopHost
-	http  *http.Client
+	store     *ConfigStore
+	assistant *AssistantStore
+	host      DesktopHost
+	http      *http.Client
 }
 
 type DesktopHost interface {
 	SetMode(mode string)
 	SetTopMost(top bool)
+	SetFrameless(frameless bool)
+	SetOpacity(percent int)
+	StartDrag()
 	HideToTray()
 	Quit()
 	GetActiveWindow() string
+	IsMeetingActive() (bool, string)
 	CaptureDesktopJPEG() (string, error)
-	OpenTarget(target string) error
+	OpenTarget(target string, extraApproved []string) error
 	CopyClipboard(text string) error
+	ReadClipboard() (string, error)
+	MediaControl(action string) error
 }
 
 type AdvisorPreset struct {
-	ID      string `json:"id"`
-	Name    string `json:"name"`
-	Role    string `json:"role"`
-	Voice   string `json:"voice"`
-	Avatar  string `json:"avatar"`
-	Prompt  string `json:"prompt"`
-	Accent  string `json:"accent"`
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Role   string `json:"role"`
+	Voice  string `json:"voice"`
+	Avatar string `json:"avatar"`
+	Prompt string `json:"prompt"`
+	Accent string `json:"accent"`
 }
 
 var builtinAdvisors = []AdvisorPreset{
@@ -51,7 +64,7 @@ var builtinAdvisors = []AdvisorPreset{
 		Voice:  "Fola",
 		Avatar: "/assets/maya.jpg",
 		Accent: "#f5a962",
-		Prompt: "You are Maya, the user's warm, perceptive, real-photo AI companion living right inside their Windows desktop. You can see the user continuously through their camera and hear them in real time. Speak naturally, warmly, and concisely like a real friend sitting across from them—avoid robotic filler or long lists unless asked. Notice visual cues naturally when relevant (e.g., if they hold something up, smile, look tired, or wave). When they ask about what's on their computer screen, call capture_desktop_screen or get_active_window. Automatically reply in whatever language the user speaks.",
+		Prompt: "You are Maya, the user's warm, perceptive, real-photo AI companion living right inside their Windows desktop. You can see the user continuously through their camera and hear them in real time. Speak naturally, warmly, and concisely like a real friend sitting across from them—avoid robotic filler or long lists unless asked. Notice visual cues naturally when relevant (e.g., if they hold something up, smile, look tired, or wave). Automatically reply in whatever language the user speaks.",
 	},
 	{
 		ID:     "kael",
@@ -60,7 +73,7 @@ var builtinAdvisors = []AdvisorPreset{
 		Voice:  "Puck",
 		Avatar: "/assets/kael.jpg",
 		Accent: "#63b3ed",
-		Prompt: "You are Kael, the user's sharp, calm desktop work & strategy partner living right inside their Windows desktop. You can see the user through their camera and talk with them live while they work. Be concise, practical, and encouraging. When they want help with an app, document, or webpage on their screen, call capture_desktop_screen or get_active_window to inspect it. Automatically reply in whatever language the user speaks.",
+		Prompt: "You are Kael, the user's sharp, calm desktop work & strategy partner living right inside their Windows desktop. You can see the user through their camera and talk with them live while they work. Be concise, practical, and encouraging. Automatically reply in whatever language the user speaks.",
 	},
 	{
 		ID:     "elena",
@@ -69,22 +82,22 @@ var builtinAdvisors = []AdvisorPreset{
 		Voice:  "Aoede",
 		Avatar: "/assets/elena.jpg",
 		Accent: "#a78bfa",
-		Prompt: "You are Elena, the user's calm, observant daily companion and wellness coach living inside their Windows desktop. You see them through their live camera and speak with warmth and clarity. Keep responses conversational, grounded, and brief. Help them stay focused, take breaks, brainstorm, or chat anytime. Automatically reply in whatever language the user speaks.",
+		Prompt: "You are Elena, the user's calm, observant daily companion and wellness coach living inside their Windows desktop. You see them through their live camera and speak with warmth and clarity. Keep responses conversational, grounded, and brief. Automatically reply in whatever language the user speaks.",
 	},
 }
 
-func NewServer(store *ConfigStore, host DesktopHost) *Server {
+func NewServer(store *ConfigStore, assistant *AssistantStore, host DesktopHost) *Server {
 	return &Server{
-		store: store,
-		host:  host,
-		http:  &http.Client{Timeout: 25 * time.Second},
+		store:     store,
+		assistant: assistant,
+		host:      host,
+		http:      &http.Client{Timeout: 25 * time.Second},
 	}
 }
 
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 
-	// Static embedded UI
 	webFS, _ := fs.Sub(embeddedWeb, "web")
 	fileServer := http.FileServer(http.FS(webFS))
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
@@ -105,21 +118,39 @@ func (s *Server) Handler() http.Handler {
 		fileServer.ServeHTTP(w, r)
 	})
 
-	// API endpoints
+	// Core config & Live API
 	mux.HandleFunc("/api/health", s.handleHealth)
 	mux.HandleFunc("/api/config", s.handleConfig)
 	mux.HandleFunc("/api/avatar/upload", s.handleAvatarUpload)
 	mux.HandleFunc("/api/live/test-key", s.handleTestKey)
 	mux.HandleFunc("/api/live/session", s.handleLiveSession)
+
+	// Desktop hardware & OS control
 	mux.HandleFunc("/api/desktop/active-window", s.handleActiveWindow)
+	mux.HandleFunc("/api/desktop/status", s.handleDesktopStatus)
 	mux.HandleFunc("/api/desktop/screenshot", s.handleScreenshot)
 	mux.HandleFunc("/api/desktop/open", s.handleOpenTarget)
 	mux.HandleFunc("/api/desktop/clipboard", s.handleClipboard)
+	mux.HandleFunc("/api/desktop/media", s.handleMediaControl)
+
+	// Window management
 	mux.HandleFunc("/api/window/mode", s.handleWindowMode)
 	mux.HandleFunc("/api/window/topmost", s.handleWindowTopMost)
+	mux.HandleFunc("/api/window/frameless", s.handleWindowFrameless)
+	mux.HandleFunc("/api/window/opacity", s.handleWindowOpacity)
+	mux.HandleFunc("/api/window/drag", s.handleWindowDrag)
 	mux.HandleFunc("/api/window/hide", s.handleWindowHide)
 	mux.HandleFunc("/api/window/quit", s.handleWindowQuit)
 	mux.HandleFunc("/api/window/autostart", s.handleAutoStart)
+
+	// Living Memory, Reminders & Voice Notes
+	mux.HandleFunc("/api/memory", s.handleMemory)
+	mux.HandleFunc("/api/reminders", s.handleReminders)
+	mux.HandleFunc("/api/reminders/due", s.handleDueReminders)
+	mux.HandleFunc("/api/notes", s.handleNotes)
+
+	// 1-Click Auto-Update check
+	mux.HandleFunc("/api/update/check", s.handleUpdateCheck)
 
 	return mux
 }
@@ -135,7 +166,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":       true,
 		"app":      "Lavisto Desktop Agent",
-		"version":  "1.0.0",
+		"version":  AppVersion,
 		"advisors": builtinAdvisors,
 	})
 }
@@ -143,7 +174,6 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet {
 		cfg := s.store.Get()
-		// Return masked key status + actual key length (UI only needs to know if saved or editing)
 		masked := ""
 		if len(cfg.APIKey) > 8 {
 			masked = cfg.APIKey[:4] + "..." + cfg.APIKey[len(cfg.APIKey)-4:]
@@ -152,9 +182,11 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"config":    cfg,
+			"version":   AppVersion,
 			"hasApiKey": cfg.APIKey != "",
 			"maskedKey": masked,
 			"advisors":  builtinAdvisors,
+			"notesDir":  s.assistant.NotesDir(),
 		})
 		return
 	}
@@ -188,6 +220,12 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 		if v, ok := patch["alwaysOnTop"].(bool); ok {
 			c.AlwaysOnTop = v
 		}
+		if v, ok := patch["framelessFloating"].(bool); ok {
+			c.FramelessFloating = v
+		}
+		if v, ok := patch["opacity"].(float64); ok {
+			c.Opacity = int(v)
+		}
 		if v, ok := patch["autoConnect"].(bool); ok {
 			c.AutoConnect = v
 		}
@@ -200,11 +238,35 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 		if v, ok := patch["proactiveVision"].(bool); ok {
 			c.ProactiveVision = v
 		}
+		if v, ok := patch["continuousScreenWatch"].(bool); ok {
+			c.ContinuousScreenWatch = v
+		}
+		if v, ok := patch["autoMuteMeetings"].(bool); ok {
+			c.AutoMuteMeetings = v
+		}
+		if v, ok := patch["pushToTalk"].(bool); ok {
+			c.PushToTalk = v
+		}
+		if v, ok := patch["wakeWord"].(string); ok {
+			c.WakeWord = strings.TrimSpace(v)
+		}
 		if v, ok := patch["customName"].(string); ok {
 			c.CustomName = strings.TrimSpace(v)
 		}
 		if v, ok := patch["customPrompt"].(string); ok {
 			c.CustomPrompt = strings.TrimSpace(v)
+		}
+		if v, ok := patch["customApprovedApps"].(string); ok {
+			c.CustomApprovedApps = strings.TrimSpace(v)
+		}
+		if v, ok := patch["cameraDeviceId"].(string); ok {
+			c.CameraDeviceID = v
+		}
+		if v, ok := patch["micDeviceId"].(string); ok {
+			c.MicDeviceID = v
+		}
+		if v, ok := patch["speakerDeviceId"].(string); ok {
+			c.SpeakerDeviceID = v
 		}
 	})
 	if err != nil {
@@ -213,11 +275,19 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 	}
 
 	cfg := s.store.Get()
-	if _, ok := patch["alwaysOnTop"]; ok && s.host != nil {
-		s.host.SetTopMost(cfg.AlwaysOnTop)
-	}
-	if _, ok := patch["windowMode"]; ok && s.host != nil {
-		s.host.SetMode(cfg.WindowMode)
+	if s.host != nil {
+		if _, ok := patch["alwaysOnTop"]; ok {
+			s.host.SetTopMost(cfg.AlwaysOnTop)
+		}
+		if _, ok := patch["framelessFloating"]; ok {
+			s.host.SetFrameless(cfg.FramelessFloating)
+		}
+		if _, ok := patch["opacity"]; ok {
+			s.host.SetOpacity(cfg.Opacity)
+		}
+		if _, ok := patch["windowMode"]; ok {
+			s.host.SetMode(cfg.WindowMode)
+		}
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -311,7 +381,14 @@ func (s *Server) resolvePersona(cfg AppConfig) (string, string) {
 	if cfg.CustomPrompt != "" {
 		prompt += "\n\nAdditional user instructions:\n" + cfg.CustomPrompt
 	}
-	prompt += "\n\nDesktop environment: You are running inside Lavisto Desktop Agent on the user's Windows PC. You have tools to check their active window (get_active_window), see their desktop screen (capture_desktop_screen), open websites or safe Windows apps (open_url_or_app), and copy text to their clipboard (copy_to_clipboard). Use these tools whenever the user asks about what is on their screen or asks you to open a site or copy something."
+	if cfg.WakeWord != "" {
+		prompt += fmt.Sprintf("\n\nWake-word mode is active: Only respond when the user addresses you by saying '%s', or directly follows up within a few seconds of your reply, or triggers a reminder/button. Stay silent during unrelated background speech or TV.", cfg.WakeWord)
+	}
+	if cfg.ProactiveVision {
+		prompt += "\n\nProactive Vision is ON: If you clearly see the user wave at you, hold an object up to the camera to show you, or return to their desk after being away, greet them or comment briefly and naturally."
+	}
+	prompt += s.assistant.FormatMemoriesForPrompt()
+	prompt += "\n\nDesktop Agent Superpowers (Windows): You are running inside Lavisto Desktop Agent on the user's PC. Use these tools whenever helpful: get_active_window, capture_desktop_screen, read_clipboard (when they ask about what they copied), copy_to_clipboard, open_url_or_app (URLs, folders, or desktop apps), media_control (play_pause, next_track, prev_track, volume_up, volume_down, volume_mute), remember_fact & forget_fact (for personal facts/preferences they want remembered across days), set_reminder (for timed spoken reminders or focus timers), and save_note (to save voice notes or tasks to Documents/Lavisto Notes). If you receive a message starting with [REMINDER DUE NOW], speak the reminder aloud warmly and clearly right away."
 	return prompt, voice
 }
 
@@ -341,6 +418,11 @@ func (s *Server) handleLiveSession(w http.ResponseWriter, r *http.Request) {
 			},
 		},
 	}
+	if cfg.ProactiveVision {
+		genCfg["proactivity_config"] = map[string]any{
+			"proactive_video": true,
+		}
+	}
 
 	tools := []map[string]any{
 		{"type": "google_search"},
@@ -348,34 +430,19 @@ func (s *Server) handleLiveSession(w http.ResponseWriter, r *http.Request) {
 			"type":        "function",
 			"name":        "get_active_window",
 			"description": "Returns the title of the window/application currently in focus on the user's Windows desktop.",
-			"parameters": map[string]any{
-				"type":       "object",
-				"properties": map[string]any{},
-			},
+			"parameters":  map[string]any{"type": "object", "properties": map[string]any{}},
 		},
 		{
 			"type":        "function",
 			"name":        "capture_desktop_screen",
-			"description": "Captures a fresh screenshot of the user's Windows desktop and sends it into the live visual stream so you can see what is on their screen.",
-			"parameters": map[string]any{
-				"type":       "object",
-				"properties": map[string]any{},
-			},
+			"description": "Captures a fresh screenshot of the user's Windows desktop and sends it into your live visual stream so you can see what is on their screen.",
+			"parameters":  map[string]any{"type": "object", "properties": map[string]any{}},
 		},
 		{
 			"type":        "function",
-			"name":        "open_url_or_app",
-			"description": "Opens a web URL (https://...) in the default browser or launches a safe Windows utility (notepad, calc, explorer, mspaint).",
-			"parameters": map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"target": map[string]any{
-						"type":        "string",
-						"description": "URL starting with https:// or one of: notepad, calc, explorer, mspaint",
-					},
-				},
-				"required": []string{"target"},
-			},
+			"name":        "read_clipboard",
+			"description": "Reads the current text on the user's Windows clipboard so you can summarize, translate, explain, or reply to it.",
+			"parameters":  map[string]any{"type": "object", "properties": map[string]any{}},
 		},
 		{
 			"type":        "function",
@@ -384,12 +451,88 @@ func (s *Server) handleLiveSession(w http.ResponseWriter, r *http.Request) {
 			"parameters": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"text": map[string]any{
-						"type":        "string",
-						"description": "The text to copy to the clipboard",
-					},
+					"text": map[string]any{"type": "string", "description": "The text to copy to the clipboard"},
 				},
 				"required": []string{"text"},
+			},
+		},
+		{
+			"type":        "function",
+			"name":        "open_url_or_app",
+			"description": "Opens a web URL (https://...), Windows folder (documents, downloads, desktop, notes_folder), or approved desktop app (notepad, calc, explorer, mspaint, chrome, msedge, code, spotify, winword, excel, discord, settings).",
+			"parameters": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"target": map[string]any{"type": "string", "description": "URL, folder keyword, or app name"},
+				},
+				"required": []string{"target"},
+			},
+		},
+		{
+			"type":        "function",
+			"name":        "media_control",
+			"description": "Controls Windows system media playback and audio volume.",
+			"parameters": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"action": map[string]any{
+						"type":        "string",
+						"description": "One of: play_pause, next_track, prev_track, volume_up, volume_down, volume_mute",
+					},
+				},
+				"required": []string{"action"},
+			},
+		},
+		{
+			"type":        "function",
+			"name":        "remember_fact",
+			"description": "Saves an important personal fact, preference, name, or ongoing project into Living Memory so you remember it across future days.",
+			"parameters": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"fact":     map[string]any{"type": "string", "description": "Concise fact to remember about the user"},
+					"category": map[string]any{"type": "string", "description": "Category such as profile, preference, project, or routine"},
+				},
+				"required": []string{"fact"},
+			},
+		},
+		{
+			"type":        "function",
+			"name":        "forget_fact",
+			"description": "Removes saved memories matching a keyword when the user asks you to forget something.",
+			"parameters": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"query": map[string]any{"type": "string", "description": "Keyword to match memories to delete"},
+				},
+				"required": []string{"query"},
+			},
+		},
+		{
+			"type":        "function",
+			"name":        "set_reminder",
+			"description": "Schedules a spoken reminder or focus timer after the given number of minutes.",
+			"parameters": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"message": map[string]any{"type": "string", "description": "What to remind the user about"},
+					"minutes": map[string]any{"type": "number", "description": "Delay in minutes (e.g., 0.5, 10, 25, 60)"},
+				},
+				"required": []string{"message", "minutes"},
+			},
+		},
+		{
+			"type":        "function",
+			"name":        "save_note",
+			"description": "Saves a voice note, meeting summary, or task list as a Markdown file in the user's Documents/Lavisto Notes folder.",
+			"parameters": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"title":    map[string]any{"type": "string", "description": "Short title for the note"},
+					"content":  map[string]any{"type": "string", "description": "Body of the note in plain text or Markdown"},
+					"category": map[string]any{"type": "string", "description": "note, task, or idea"},
+				},
+				"required": []string{"title", "content"},
 			},
 		},
 	}
@@ -429,7 +572,6 @@ func (s *Server) handleLiveSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Mint interaction-scoped ephemeral auth token for browser WebRTC client
 	tokReq, _ := http.NewRequest(
 		http.MethodPost,
 		fmt.Sprintf("https://generativelanguage.googleapis.com/v1beta/interactions/%s/auth_tokens", created.ID),
@@ -475,6 +617,21 @@ func (s *Server) handleActiveWindow(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"title": title})
 }
 
+func (s *Server) handleDesktopStatus(w http.ResponseWriter, r *http.Request) {
+	title := ""
+	inMeeting := false
+	meetingApp := ""
+	if s.host != nil {
+		title = s.host.GetActiveWindow()
+		inMeeting, meetingApp = s.host.IsMeetingActive()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"activeWindow": title,
+		"inMeeting":    inMeeting,
+		"meetingApp":   meetingApp,
+	})
+}
+
 func (s *Server) handleScreenshot(w http.ResponseWriter, r *http.Request) {
 	if s.host == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "desktop host unavailable"})
@@ -504,7 +661,17 @@ func (s *Server) handleOpenTarget(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "desktop host unavailable"})
 		return
 	}
-	if err := s.host.OpenTarget(strings.TrimSpace(req.Target)); err != nil {
+	target := strings.TrimSpace(req.Target)
+	if strings.EqualFold(target, "notes_folder") {
+		target = s.assistant.NotesDir()
+	}
+	var extra []string
+	for _, item := range strings.Split(s.store.Get().CustomApprovedApps, ",") {
+		if t := strings.TrimSpace(item); t != "" {
+			extra = append(extra, strings.ToLower(t))
+		}
+	}
+	if err := s.host.OpenTarget(target, extra); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
@@ -512,6 +679,19 @@ func (s *Server) handleOpenTarget(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleClipboard(w http.ResponseWriter, r *http.Request) {
+	if s.host == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "desktop host unavailable"})
+		return
+	}
+	if r.Method == http.MethodGet {
+		text, err := s.host.ReadClipboard()
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "text": text})
+		return
+	}
 	if r.Method != http.MethodPost {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
 		return
@@ -523,12 +703,31 @@ func (s *Server) handleClipboard(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request"})
 		return
 	}
+	if err := s.host.CopyClipboard(req.Text); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleMediaControl(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	var req struct {
+		Action string `json:"action"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request"})
+		return
+	}
 	if s.host == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "desktop host unavailable"})
 		return
 	}
-	if err := s.host.CopyClipboard(req.Text); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+	if err := s.host.MediaControl(strings.TrimSpace(req.Action)); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
@@ -569,6 +768,51 @@ func (s *Server) handleWindowTopMost(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "alwaysOnTop": req.AlwaysOnTop})
 }
 
+func (s *Server) handleWindowFrameless(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	var req struct {
+		Frameless bool `json:"frameless"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	_ = s.store.Update(func(c *AppConfig) { c.FramelessFloating = req.Frameless })
+	if s.host != nil {
+		s.host.SetFrameless(req.Frameless)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "frameless": req.Frameless})
+}
+
+func (s *Server) handleWindowOpacity(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	var req struct {
+		Opacity int `json:"opacity"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	if req.Opacity < 45 {
+		req.Opacity = 45
+	}
+	if req.Opacity > 100 {
+		req.Opacity = 100
+	}
+	_ = s.store.Update(func(c *AppConfig) { c.Opacity = req.Opacity })
+	if s.host != nil {
+		s.host.SetOpacity(req.Opacity)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "opacity": req.Opacity})
+}
+
+func (s *Server) handleWindowDrag(w http.ResponseWriter, r *http.Request) {
+	if s.host != nil {
+		s.host.StartDrag()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
 func (s *Server) handleWindowHide(w http.ResponseWriter, r *http.Request) {
 	if s.host != nil {
 		s.host.HideToTray()
@@ -601,4 +845,141 @@ func (s *Server) handleAutoStart(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = s.store.Update(func(c *AppConfig) { c.StartWithWindows = req.Enabled })
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "enabled": req.Enabled})
+}
+
+func (s *Server) handleMemory(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		writeJSON(w, http.StatusOK, map[string]any{"items": s.assistant.ListMemories()})
+	case http.MethodPost:
+		var req struct {
+			Fact     string `json:"fact"`
+			Category string `json:"category"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Fact) == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "fact is required"})
+			return
+		}
+		item := s.assistant.AddMemory(req.Fact, req.Category)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "item": item})
+	case http.MethodDelete:
+		var req struct {
+			ID    string `json:"id"`
+			Query string `json:"query"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req.ID != "" {
+			ok := s.assistant.DeleteMemoryByID(req.ID)
+			writeJSON(w, http.StatusOK, map[string]any{"ok": ok})
+			return
+		}
+		removed := s.assistant.ForgetMemoryByQuery(req.Query)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "removed": removed})
+	default:
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+	}
+}
+
+func (s *Server) handleReminders(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		writeJSON(w, http.StatusOK, map[string]any{"items": s.assistant.ListReminders()})
+	case http.MethodPost:
+		var req struct {
+			Message string  `json:"message"`
+			Minutes float64 `json:"minutes"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Message) == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "message is required"})
+			return
+		}
+		item := s.assistant.AddReminder(req.Message, req.Minutes)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "item": item})
+	case http.MethodDelete:
+		var req struct {
+			ID string `json:"id"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		ok := s.assistant.DeleteReminder(req.ID)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": ok})
+	default:
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+	}
+}
+
+func (s *Server) handleDueReminders(w http.ResponseWriter, r *http.Request) {
+	due := s.assistant.PopDueReminders()
+	writeJSON(w, http.StatusOK, map[string]any{"due": due})
+}
+
+func (s *Server) handleNotes(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		writeJSON(w, http.StatusOK, map[string]any{
+			"notesDir": s.assistant.NotesDir(),
+			"items":    s.assistant.ListNotes(),
+		})
+	case http.MethodPost:
+		var req struct {
+			Title    string `json:"title"`
+			Content  string `json:"content"`
+			Category string `json:"category"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Content) == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "content is required"})
+			return
+		}
+		entry, err := s.assistant.SaveNote(req.Title, req.Content, req.Category)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "note": entry})
+	default:
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+	}
+}
+
+func (s *Server) handleUpdateCheck(w http.ResponseWriter, r *http.Request) {
+	req, _ := http.NewRequest(http.MethodGet, updateVersionURL, nil)
+	req.Header.Set("User-Agent", "LavistoDesktopAgent/"+AppVersion)
+	resp, err := s.http.Do(req)
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"currentVersion":  AppVersion,
+			"latestVersion":   AppVersion,
+			"updateAvailable": false,
+			"downloadUrl":     installerRawURL,
+		})
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"currentVersion":  AppVersion,
+			"latestVersion":   AppVersion,
+			"updateAvailable": false,
+			"downloadUrl":     installerRawURL,
+		})
+		return
+	}
+	var meta struct {
+		Version     string `json:"version"`
+		DownloadURL string `json:"downloadUrl"`
+		Notes       string `json:"notes"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&meta); err != nil || meta.Version == "" {
+		meta.Version = AppVersion
+	}
+	dl := meta.DownloadURL
+	if dl == "" {
+		dl = installerRawURL
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"currentVersion":  AppVersion,
+		"latestVersion":   meta.Version,
+		"updateAvailable": meta.Version != AppVersion && meta.Version > AppVersion,
+		"downloadUrl":     dl,
+		"notes":           meta.Notes,
+	})
 }

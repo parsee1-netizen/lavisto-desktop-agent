@@ -9,20 +9,20 @@ import (
 
 func main() {
 	store := NewConfigStore()
+	assistant := NewAssistantStore(store.Dir())
 	host := newPlatformHost(store)
 	if host == nil {
 		// Another instance is already running and has been brought to focus
 		return
 	}
 
-	srv := NewServer(store, host)
+	srv := NewServer(store, assistant, host)
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		log.Fatalf("Failed to listen on localhost: %v", err)
 	}
 	port := ln.Addr().(*net.TCPAddr).Port
-	// Use http://localhost:<port> so Chromium/WebView2 treats it as a Secure Context for Camera & Mic
 	appURL := fmt.Sprintf("http://localhost:%d/", port)
 
 	go func() {

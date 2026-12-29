@@ -1,6 +1,5 @@
 import { GoogleGenAI, InteractionWebRTCTransport } from "@google/genai";
 
-// DOM references
 const els = {
   remoteAudio: document.getElementById("remote-audio"),
   localVideo: document.getElementById("local-video"),
@@ -17,11 +16,22 @@ const els = {
   statusBadge: document.getElementById("status-badge"),
   statusText: document.getElementById("status-text"),
 
+  badgeScreenWatch: document.getElementById("badge-screen-watch"),
+  badgeMeetingMute: document.getElementById("badge-meeting-mute"),
+  badgePtt: document.getElementById("badge-ptt"),
+  badgeReminder: document.getElementById("badge-reminder"),
+
+  dragHandle: document.getElementById("drag-handle"),
   btnPin: document.getElementById("btn-pin"),
   btnMini: document.getElementById("btn-mode-mini"),
   btnFloating: document.getElementById("btn-mode-floating"),
   btnStudio: document.getElementById("btn-mode-studio"),
   btnHideTray: document.getElementById("btn-hide-tray"),
+  btnQuit: document.getElementById("btn-quit"),
+
+  updateBanner: document.getElementById("update-banner"),
+  updateBannerText: document.getElementById("update-banner-text"),
+  btnDownloadUpdate: document.getElementById("btn-download-update"),
 
   btnLive: document.getElementById("btn-live"),
   btnLiveLabel: document.getElementById("btn-live-label"),
@@ -32,28 +42,64 @@ const els = {
   chatForm: document.getElementById("chat-form"),
   chatInput: document.getElementById("chat-input"),
 
+  // Studio Tab 1: Companion
   advisorGrid: document.getElementById("advisor-grid"),
   avatarUpload: document.getElementById("avatar-upload"),
   selectVoice: document.getElementById("select-voice"),
   selectLang: document.getElementById("select-lang"),
+  toggleProactive: document.getElementById("toggle-proactive"),
+  togglePtt: document.getElementById("toggle-ptt"),
+  inputWakeword: document.getElementById("input-wakeword"),
+  customPrompt: document.getElementById("custom-prompt"),
+
+  // Studio Tab 2: Memory, Reminders & Notes
+  memoryCount: document.getElementById("memory-count"),
+  memoryForm: document.getElementById("memory-form"),
+  memoryInput: document.getElementById("memory-input"),
+  memoryList: document.getElementById("memory-list"),
+  reminderForm: document.getElementById("reminder-form"),
+  reminderMsg: document.getElementById("reminder-msg"),
+  reminderMin: document.getElementById("reminder-min"),
+  reminderList: document.getElementById("reminder-list"),
+  notesList: document.getElementById("notes-list"),
+  btnOpenNotesFolder: document.getElementById("btn-open-notes-folder"),
+
+  // Studio Tab 3: Transcript
+  transcriptList: document.getElementById("transcript-list"),
+  btnCopyTranscript: document.getElementById("btn-copy-transcript"),
+  btnSaveTranscript: document.getElementById("btn-save-transcript"),
+  btnClearTranscript: document.getElementById("btn-clear-transcript"),
+
+  // Studio Tab 4: Desktop, Devices & Updates
   toggleTopMost: document.getElementById("toggle-topmost"),
+  toggleFrameless: document.getElementById("toggle-frameless"),
+  sliderOpacity: document.getElementById("slider-opacity"),
+  opacityVal: document.getElementById("opacity-val"),
+  toggleAutoMute: document.getElementById("toggle-automute"),
   toggleAutoConnect: document.getElementById("toggle-autoconnect"),
   toggleAutoStart: document.getElementById("toggle-autostart"),
-  customPrompt: document.getElementById("custom-prompt"),
+  selectCamDevice: document.getElementById("select-cam-device"),
+  selectMicDevice: document.getElementById("select-mic-device"),
+  selectSpkDevice: document.getElementById("select-spk-device"),
+  inputCustomApps: document.getElementById("input-custom-apps"),
   keyStatusText: document.getElementById("key-status-text"),
   btnChangeKey: document.getElementById("btn-change-key"),
+  versionText: document.getElementById("version-text"),
+  btnCheckUpdate: document.getElementById("btn-check-update"),
   btnSaveSettings: document.getElementById("btn-save-settings"),
 
+  // Setup Modal
   setupModal: document.getElementById("setup-modal"),
   setupKeyInput: document.getElementById("setup-api-key"),
   setupError: document.getElementById("setup-error"),
   btnGetKey: document.getElementById("btn-get-key"),
   btnSaveKey: document.getElementById("btn-save-key"),
+  btnCancelKey: document.getElementById("btn-cancel-key"),
 };
 
-// App state
 const state = {
   config: null,
+  version: "2.0.0",
   advisors: [],
   hasApiKey: false,
   maskedKey: "",
@@ -61,24 +107,43 @@ const state = {
   isConnecting: false,
   micEnabled: true,
   camEnabled: true,
+  screenWatch: false,
+  meetingMuted: false,
+  meetingApp: "",
+  pttHeld: false,
   mediaStream: null,
   session: null,
   transport: null,
   interactionId: null,
   authToken: null,
   shouldStayLive: false,
+  latestDownloadUrl: "",
 
   // Real-photo avatar animation state
   avatarImg: new Image(),
   avatarLoaded: false,
   audioCtx: null,
-  analyser: null,
-  analyserBuf: null,
+  remoteAnalyser: null,
+  remoteBuf: null,
+  localAnalyser: null,
+  localBuf: null,
   voiceEnergy: 0,
   smoothEnergy: 0,
-  blinkState: 0,
+  userVoiceEnergy: 0,
+  smoothUserEnergy: 0,
+  blinkProgress: 0,
+  blinking: false,
   nextBlinkAt: performance.now() + 2600,
-  captions: new Map(), // transcript_id -> { source, text, updatedAt }
+
+  // Captions & full transcript
+  captions: new Map(),
+  transcript: [], // { id, source, text, time }
+
+  // Timers
+  screenWatchTimer: null,
+  desktopPollTimer: null,
+  reminderPollTimer: null,
+  reminders: [],
 };
 
 async function api(path, opts = {}) {
@@ -87,9 +152,7 @@ async function api(path, opts = {}) {
     ...opts,
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(data.error || `Request failed (${res.status})`);
-  }
+  if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
   return data;
 }
 
@@ -108,7 +171,7 @@ function showToolToast(msg) {
   els.toolToast.textContent = msg;
   els.toolToast.classList.remove("hidden");
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => els.toolToast.classList.add("hidden"), 3200);
+  toastTimer = setTimeout(() => els.toolToast.classList.add("hidden"), 3400);
 }
 
 function setStatus(kind, text) {
@@ -127,14 +190,46 @@ function syncModeUI(mode) {
 }
 window.__lavistoSyncMode = syncModeUI;
 
+function computeEffectiveMicOn() {
+  if (!state.micEnabled) return false;
+  if (state.meetingMuted) return false;
+  if (state.config?.pushToTalk && !state.pttHeld) return false;
+  return true;
+}
+
+function applyEffectiveMicState() {
+  const active = computeEffectiveMicOn();
+  if (state.transport) {
+    try { state.transport.setAudioEnabled(active); } catch {}
+  }
+  if (state.mediaStream) {
+    for (const t of state.mediaStream.getAudioTracks()) {
+      t.enabled = active;
+    }
+  }
+  updateMediaButtons();
+}
+
 function updateMediaButtons() {
-  els.btnMic.classList.toggle("off", !state.micEnabled);
-  els.btnMic.querySelector(".ico-on").classList.toggle("hidden", !state.micEnabled);
-  els.btnMic.querySelector(".ico-off").classList.toggle("hidden", state.micEnabled);
+  const effMic = computeEffectiveMicOn();
+  els.btnMic.classList.toggle("off", !effMic);
+  els.btnMic.querySelector(".ico-on").classList.toggle("hidden", !effMic);
+  els.btnMic.querySelector(".ico-off").classList.toggle("hidden", effMic);
 
   els.btnCam.classList.toggle("off", !state.camEnabled);
   els.btnCam.querySelector(".ico-on").classList.toggle("hidden", !state.camEnabled);
   els.btnCam.querySelector(".ico-off").classList.toggle("hidden", state.camEnabled);
+
+  els.btnScreen.classList.toggle("active-glow", state.screenWatch);
+  els.badgeScreenWatch.classList.toggle("hidden", !state.screenWatch);
+  els.badgeMeetingMute.classList.toggle("hidden", !state.meetingMuted);
+  if (state.meetingMuted) {
+    els.badgeMeetingMute.textContent = `MUTED · ${state.meetingApp || "MEETING"}`;
+  }
+  els.badgePtt.classList.toggle("hidden", !state.config?.pushToTalk);
+  if (state.config?.pushToTalk) {
+    els.badgePtt.textContent = state.pttHeld ? "TALKING..." : "HOLD SPACE TO TALK";
+  }
 
   const hasLiveVideo = state.camEnabled && !!state.mediaStream?.getVideoTracks().some((t) => t.readyState === "live");
   els.pipOff.classList.toggle("hidden", hasLiveVideo);
@@ -219,6 +314,49 @@ function renderAdvisorCards() {
   }
 }
 
+// =========================================================================
+// Captions & Scrollable Full Transcript
+// =========================================================================
+function upsertTranscript(id, source, text, isDelta = false) {
+  const existing = state.transcript.find((t) => t.id === id);
+  if (existing) {
+    existing.text = isDelta ? existing.text + text : text;
+  } else {
+    state.transcript.push({
+      id,
+      source,
+      text,
+      time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+    });
+    if (state.transcript.length > 200) state.transcript.shift();
+  }
+  renderTranscript();
+}
+
+function renderTranscript() {
+  if (!state.transcript.length) {
+    els.transcriptList.innerHTML = `<div class="empty-state">Your live conversation transcript will appear here.</div>`;
+    return;
+  }
+  const advName = resolveCurrentAdvisor().name;
+  els.transcriptList.innerHTML = "";
+  for (const m of state.transcript) {
+    if (!m.text || !m.text.trim()) continue;
+    const div = document.createElement("div");
+    div.className = `transcript-msg ${m.source === "user" ? "user" : "model"}`;
+    div.innerHTML = `
+      <div class="transcript-meta">
+        <span>${m.source === "user" ? "You" : advName}</span>
+        <span>${m.time}</span>
+      </div>
+      <div></div>
+    `;
+    div.lastElementChild.textContent = m.text.trim();
+    els.transcriptList.appendChild(div);
+  }
+  els.transcriptList.scrollTop = els.transcriptList.scrollHeight;
+}
+
 function renderCaptions() {
   const items = Array.from(state.captions.values())
     .filter((c) => c.text && c.text.trim())
@@ -245,7 +383,7 @@ function renderCaptions() {
 }
 
 // =========================================================================
-// Living Real-Photo Canvas Renderer (Breathing, Gaze, Blink & Voice Motion)
+// Living Real-Photo Canvas Renderer (Breathing, Eye Blink, Nods & Voice Motion)
 // =========================================================================
 const ctx = els.avatarCanvas.getContext("2d");
 
@@ -255,24 +393,15 @@ function resizeCanvas() {
   els.avatarCanvas.width = Math.max(1, Math.floor(rect.width * dpr));
   els.avatarCanvas.height = Math.max(1, Math.floor(rect.height * dpr));
 }
-
 window.addEventListener("resize", resizeCanvas);
 
-function sampleAudioEnergy() {
-  if (!state.analyser || !state.analyserBuf) {
-    state.voiceEnergy *= 0.85;
-    return state.voiceEnergy;
-  }
-  state.analyser.getByteFrequencyData(state.analyserBuf);
+function sampleAnalyser(analyser, buf, prev, gain) {
+  if (!analyser || !buf) return prev * 0.84;
+  analyser.getByteFrequencyData(buf);
   let sum = 0;
-  // Focus on human speech frequencies (lower-mid bins)
-  const count = Math.min(36, state.analyserBuf.length);
-  for (let i = 1; i < count; i++) {
-    sum += state.analyserBuf[i];
-  }
-  const avg = sum / (count * 255);
-  state.voiceEnergy = Math.min(1, avg * 2.4);
-  return state.voiceEnergy;
+  const count = Math.min(36, buf.length);
+  for (let i = 1; i < count; i++) sum += buf[i];
+  return Math.min(1, (sum / (count * 255)) * gain);
 }
 
 const barSpans = Array.from(els.voiceBars.querySelectorAll("span"));
@@ -283,42 +412,49 @@ function renderAvatarLoop(now) {
   const h = els.avatarCanvas.height;
   if (w < 2 || h < 2) return;
 
-  const energy = sampleAudioEnergy();
-  state.smoothEnergy += (energy - state.smoothEnergy) * 0.25;
+  state.voiceEnergy = sampleAnalyser(state.remoteAnalyser, state.remoteBuf, state.voiceEnergy, 2.5);
+  state.smoothEnergy += (state.voiceEnergy - state.smoothEnergy) * 0.25;
+
+  state.userVoiceEnergy = sampleAnalyser(state.localAnalyser, state.localBuf, state.userVoiceEnergy, 2.0);
+  state.smoothUserEnergy += (state.userVoiceEnergy - state.smoothUserEnergy) * 0.22;
+
   const speaking = state.isLive && state.smoothEnergy > 0.065;
+  const listeningNod = state.isLive && !speaking && state.smoothUserEnergy > 0.08;
 
   if (state.isLive) {
-    setStatus(speaking ? "speaking" : "live", speaking ? "Speaking" : "Seeing & Listening");
+    if (state.meetingMuted) {
+      setStatus("idle", "Muted · Meeting");
+    } else {
+      setStatus(speaking ? "speaking" : "live", speaking ? "Speaking" : "Seeing & Listening");
+    }
   }
 
   // Update voice visualizer bars
   els.voiceBars.classList.toggle("active", state.isLive);
+  const barEnergy = Math.max(state.smoothEnergy, state.smoothUserEnergy * 0.55);
   for (let i = 0; i < barSpans.length; i++) {
-    const wave = Math.sin(now * 0.012 + i * 0.85) * 0.5 + 0.5;
-    const bh = state.isLive ? Math.max(3, Math.round(3 + state.smoothEnergy * 11 * (0.45 + wave * 0.75))) : 3;
+    const wave = Math.sin(now * 0.013 + i * 0.85) * 0.5 + 0.5;
+    const bh = state.isLive ? Math.max(3, Math.round(3 + barEnergy * 11 * (0.45 + wave * 0.75))) : 3;
     barSpans[i].style.height = `${bh}px`;
   }
 
-  // Background fill
   ctx.clearRect(0, 0, w, h);
   ctx.fillStyle = "#0e111a";
   ctx.fillRect(0, 0, w, h);
-
   if (!state.avatarLoaded) return;
 
   const img = state.avatarImg;
   const imgRatio = img.width / img.height;
   const canvasRatio = w / h;
 
-  // Natural idle breathing & subtle conversational head movement
   const t = now * 0.001;
   const breathY = Math.sin(t * 1.35) * (h * 0.006);
+  const nodY = listeningNod ? Math.sin(t * 4.2) * (h * 0.0055) * state.smoothUserEnergy : 0;
   const swayX = Math.sin(t * 0.62) * (w * 0.005) + Math.sin(t * 4.4) * (w * 0.004 * state.smoothEnergy);
   const speakLift = -state.smoothEnergy * (h * 0.008);
-  const zoom = 1 + Math.sin(t * 1.35) * 0.004 + state.smoothEnergy * 0.016;
-  const tilt = Math.sin(t * 0.52) * 0.006 + Math.sin(t * 3.8) * 0.008 * state.smoothEnergy;
+  const zoom = 1 + Math.sin(t * 1.35) * 0.004 + state.smoothEnergy * 0.017;
+  const tilt = Math.sin(t * 0.52) * 0.006 + Math.sin(t * 3.8) * 0.0085 * state.smoothEnergy;
 
-  // In wide landscape viewports (Studio mode), paint a subtle blurred atmospheric fill so the portrait keeps natural head-and-shoulders framing without cropping the forehead
   let drawW, drawH;
   if (canvasRatio > imgRatio * 1.12) {
     ctx.save();
@@ -340,50 +476,69 @@ function renderAvatarLoop(now) {
   const finalW = drawW * zoom;
   const finalH = drawH * zoom;
   const cx = w * 0.5 + swayX;
-  const cy = h * 0.48 + breathY + speakLift;
+  const cy = h * 0.48 + breathY + speakLift + nodY;
 
   ctx.save();
   ctx.translate(cx, cy);
   ctx.rotate(tilt);
   ctx.drawImage(img, -finalW * 0.5, -finalH * 0.47, finalW, finalH);
 
-  // Subtle lower-face expressive articulation micro-shift while speaking
-  if (state.smoothEnergy > 0.05) {
-    const jawShift = state.smoothEnergy * finalH * 0.0075;
-    const lipTop = -finalH * 0.47 + finalH * 0.47;
-    const lipH = finalH * 0.14;
+  // Expressive multi-harmonic lower-face articulation while speaking
+  if (state.smoothEnergy > 0.045) {
+    const harmonic = 0.7 + 0.3 * Math.sin(t * 19.0);
+    const jawShift = state.smoothEnergy * harmonic * finalH * 0.009;
+    const lipTop = -finalH * 0.47 + finalH * 0.46;
+    const lipH = finalH * 0.15;
     ctx.save();
     ctx.beginPath();
-    ctx.ellipse(0, lipTop + lipH * 0.5, finalW * 0.16, lipH * 0.55, 0, 0, Math.PI * 2);
+    ctx.ellipse(0, lipTop + lipH * 0.5, finalW * 0.16, lipH * 0.56, 0, 0, Math.PI * 2);
     ctx.clip();
     ctx.drawImage(
       img,
-      0, img.height * 0.46, img.width, img.height * 0.16,
-      -finalW * 0.5, lipTop + jawShift, finalW, lipH * (1 + state.smoothEnergy * 0.05)
+      0, img.height * 0.45, img.width, img.height * 0.16,
+      -finalW * 0.5, lipTop + jawShift, finalW, lipH * (1 + state.smoothEnergy * 0.065)
     );
     ctx.restore();
   }
+
+  // Natural periodic soft eyelid blink animation
+  if (!state.blinking && now >= state.nextBlinkAt) {
+    state.blinking = true;
+    state.blinkProgress = 0;
+  }
+  if (state.blinking) {
+    state.blinkProgress += 0.18;
+    const amt = Math.sin(Math.min(1, state.blinkProgress) * Math.PI);
+    if (amt > 0.02) {
+      const eyeY = -finalH * 0.47 + finalH * 0.355;
+      const eyeOffset = finalW * 0.095;
+      const eyeRx = finalW * 0.046;
+      const eyeRy = finalH * 0.012 * amt;
+      ctx.save();
+      ctx.fillStyle = `rgba(38, 28, 24, ${0.42 * amt})`;
+      ctx.beginPath();
+      ctx.ellipse(-eyeOffset, eyeY, eyeRx, eyeRy, 0, 0, Math.PI * 2);
+      ctx.ellipse(eyeOffset, eyeY, eyeRx, eyeRy, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+    if (state.blinkProgress >= 1) {
+      state.blinking = false;
+      state.nextBlinkAt = now + 2900 + Math.random() * 3400;
+    }
+  }
+
   ctx.restore();
 
-  // Subtle periodic natural blink shimmer
-  if (now >= state.nextBlinkAt) {
-    state.blinkState = 1;
-    state.nextBlinkAt = now + 2800 + Math.random() * 3400;
-  }
-  if (state.blinkState > 0) {
-    state.blinkState = Math.max(0, state.blinkState - 0.14);
-  }
-
-  // Warm studio rim-glow reactive to speaking voice
-  const glowAlpha = 0.08 + state.smoothEnergy * 0.26;
+  // Warm dynamic studio rim-glow reactive to speaking voice
+  const glowAlpha = 0.07 + state.smoothEnergy * 0.28;
   const grad = ctx.createRadialGradient(w * 0.5, h * 0.38, w * 0.12, w * 0.5, h * 0.5, Math.max(w, h) * 0.72);
   grad.addColorStop(0, "rgba(0,0,0,0)");
-  grad.addColorStop(0.7, `rgba(11, 13, 20, ${0.15})`);
+  grad.addColorStop(0.7, "rgba(11, 13, 20, 0.16)");
   grad.addColorStop(1, `rgba(245, 169, 98, ${speaking ? glowAlpha : 0.04})`);
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, w, h);
 
-  // Bottom cinematic gradient for crisp live captions legibility
   const bottomGrad = ctx.createLinearGradient(0, h * 0.58, 0, h);
   bottomGrad.addColorStop(0, "rgba(11, 13, 20, 0)");
   bottomGrad.addColorStop(1, "rgba(11, 13, 20, 0.88)");
@@ -392,72 +547,274 @@ function renderAvatarLoop(now) {
 }
 
 // =========================================================================
-// Camera / Microphone Capture & Remote Voice Analyser
+// Media Devices, Camera/Mic Capture & Audio Analysers
 // =========================================================================
-async function ensureLocalMedia() {
-  if (state.mediaStream) {
+async function refreshMediaDevices() {
+  if (!navigator.mediaDevices?.enumerateDevices) return;
+  try {
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    const fill = (sel, kind, defLabel, savedId) => {
+      const list = devices.filter((d) => d.kind === kind);
+      sel.innerHTML = `<option value="">${defLabel}</option>`;
+      for (const d of list) {
+        const opt = document.createElement("option");
+        opt.value = d.deviceId;
+        opt.textContent = d.label || `${defLabel} (${d.deviceId.slice(0, 6)})`;
+        if (savedId && d.deviceId === savedId) opt.selected = true;
+        sel.appendChild(opt);
+      }
+    };
+    fill(els.selectCamDevice, "videoinput", "Default Webcam", state.config?.cameraDeviceId);
+    fill(els.selectMicDevice, "audioinput", "Default Microphone", state.config?.micDeviceId);
+    fill(els.selectSpkDevice, "audiooutput", "Default Output", state.config?.speakerDeviceId);
+  } catch {}
+}
+
+async function applySpeakerDevice() {
+  const sinkId = state.config?.speakerDeviceId;
+  if (sinkId && typeof els.remoteAudio.setSinkId === "function") {
+    try { await els.remoteAudio.setSinkId(sinkId); } catch {}
+  }
+}
+
+async function ensureLocalMedia(forceRebuild = false) {
+  if (!forceRebuild && state.mediaStream) {
     const hasLiveAudio = state.mediaStream.getAudioTracks().some((t) => t.readyState === "live");
     if (hasLiveAudio) return state.mediaStream;
   }
+  if (state.mediaStream) {
+    for (const t of state.mediaStream.getTracks()) t.stop();
+    state.mediaStream = null;
+  }
 
-  const videoConstraint = state.camEnabled
-    ? { width: { ideal: 640 }, height: { ideal: 360 }, frameRate: { ideal: 1, max: 5 } }
-    : false;
+  const audioConstraint = {
+    echoCancellation: true,
+    noiseSuppression: true,
+    autoGainControl: true,
+  };
+  if (state.config?.micDeviceId) {
+    audioConstraint.deviceId = { ideal: state.config.micDeviceId };
+  }
+
+  let videoConstraint = false;
+  if (state.camEnabled) {
+    videoConstraint = { width: { ideal: 640 }, height: { ideal: 360 }, frameRate: { ideal: 1, max: 5 } };
+    if (state.config?.cameraDeviceId) {
+      videoConstraint.deviceId = { ideal: state.config.cameraDeviceId };
+    }
+  }
 
   try {
-    state.mediaStream = await navigator.mediaDevices.getUserMedia({
-      audio: {
-        echoCancellation: true,
-        noiseSuppression: true,
-        autoGainControl: true,
-      },
-      video: videoConstraint,
-    });
+    state.mediaStream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraint, video: videoConstraint });
   } catch (err) {
-    // Fallback to audio-only if PC has no webcam or camera is busy in another app
     if (videoConstraint) {
       state.camEnabled = false;
-      state.mediaStream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-        video: false,
-      });
-      showToolToast("Camera busy or unavailable — running in Voice-Only mode");
+      state.mediaStream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraint, video: false });
+      showToolToast("Camera unavailable — running in Voice-Only mode");
     } else {
       throw err;
     }
   }
 
   els.localVideo.srcObject = state.mediaStream;
-  for (const track of state.mediaStream.getAudioTracks()) {
-    track.enabled = state.micEnabled;
-  }
-  updateMediaButtons();
+  attachAudioAnalyser(state.mediaStream, "local");
+  applyEffectiveMicState();
+  refreshMediaDevices();
   return state.mediaStream;
 }
 
-function attachRemoteAudioAnalyser(remoteStream) {
+function attachAudioAnalyser(stream, which) {
   try {
     if (!state.audioCtx) {
       state.audioCtx = new (window.AudioContext || window.webkitAudioContext)();
     }
-    if (state.audioCtx.state === "suspended") {
-      state.audioCtx.resume().catch(() => {});
-    }
-    const source = state.audioCtx.createMediaStreamSource(remoteStream);
+    if (state.audioCtx.state === "suspended") state.audioCtx.resume().catch(() => {});
+    const src = state.audioCtx.createMediaStreamSource(stream);
     const analyser = state.audioCtx.createAnalyser();
     analyser.fftSize = 256;
     analyser.smoothingTimeConstant = 0.65;
-    source.connect(analyser);
-    state.analyser = analyser;
-    state.analyserBuf = new Uint8Array(analyser.frequencyBinCount);
-  } catch (e) {
-    console.warn("Audio analyser fallback:", e);
-  }
+    src.connect(analyser);
+    if (which === "remote") {
+      state.remoteAnalyser = analyser;
+      state.remoteBuf = new Uint8Array(analyser.frequencyBinCount);
+    } else {
+      state.localAnalyser = analyser;
+      state.localBuf = new Uint8Array(analyser.frequencyBinCount);
+    }
+  } catch {}
 }
 
 // =========================================================================
-// Native Desktop Agent Function Calls from Gemini Live
+// Continuous Screen Watch Loop
 // =========================================================================
+function syncScreenWatchLoop() {
+  clearInterval(state.screenWatchTimer);
+  state.screenWatchTimer = null;
+  updateMediaButtons();
+
+  if (!state.screenWatch || !state.isLive || !state.session) return;
+
+  const pushFrame = async () => {
+    if (!state.screenWatch || !state.isLive || !state.session) return;
+    try {
+      const shot = await api("/api/desktop/screenshot");
+      if (shot.data && state.session) {
+        await state.session.send({
+          event_type: "input.video.append",
+          data: shot.data,
+          mime_type: "image/jpeg",
+        });
+      }
+    } catch {}
+  };
+  pushFrame();
+  state.screenWatchTimer = setInterval(pushFrame, 2500);
+}
+
+// =========================================================================
+// Native Desktop Agent Tools + Living Memory + Reminders + Notes
+// =========================================================================
+async function loadMemoryUI() {
+  try {
+    const data = await api("/api/memory");
+    const items = data.items || [];
+    els.memoryCount.textContent = `${items.length} saved`;
+    els.memoryList.innerHTML = "";
+    if (!items.length) {
+      els.memoryList.innerHTML = `<div class="empty-state">No memories yet — tell Lavisto anything to remember!</div>`;
+      return;
+    }
+    for (const m of items.slice().reverse()) {
+      const card = document.createElement("div");
+      card.className = "list-card";
+      card.innerHTML = `<div class="list-card-body"><div class="list-card-title"></div><div class="list-card-sub"></div></div><button class="del-btn" type="button" title="Forget">&times;</button>`;
+      card.querySelector(".list-card-title").textContent = m.fact;
+      card.querySelector(".list-card-sub").textContent = `${m.category} · ${m.createdAt}`;
+      card.querySelector(".del-btn").addEventListener("click", async () => {
+        await api("/api/memory", { method: "DELETE", body: JSON.stringify({ id: m.id }) }).catch(() => {});
+        loadMemoryUI();
+      });
+      els.memoryList.appendChild(card);
+    }
+  } catch {}
+}
+
+async function loadRemindersUI() {
+  try {
+    const data = await api("/api/reminders");
+    state.reminders = data.items || [];
+    els.reminderList.innerHTML = "";
+    if (!state.reminders.length) {
+      els.reminderList.innerHTML = `<div class="empty-state">No active timers or reminders.</div>`;
+      els.badgeReminder.classList.add("hidden");
+      return;
+    }
+    const next = state.reminders[0];
+    const minsLeft = Math.max(0, Math.ceil((next.dueAtUnix * 1000 - Date.now()) / 60000));
+    els.badgeReminder.textContent = `TIMER · ${minsLeft}m`;
+    els.badgeReminder.classList.remove("hidden");
+
+    for (const r of state.reminders) {
+      const left = Math.max(0, Math.ceil((r.dueAtUnix * 1000 - Date.now()) / 60000));
+      const card = document.createElement("div");
+      card.className = "list-card";
+      card.innerHTML = `<div class="list-card-body"><div class="list-card-title"></div><div class="list-card-sub"></div></div><button class="del-btn" type="button" title="Cancel">&times;</button>`;
+      card.querySelector(".list-card-title").textContent = r.message;
+      card.querySelector(".list-card-sub").textContent = left <= 1 ? "Due in < 1 min" : `In ${left} min`;
+      card.querySelector(".del-btn").addEventListener("click", async () => {
+        await api("/api/reminders", { method: "DELETE", body: JSON.stringify({ id: r.id }) }).catch(() => {});
+        loadRemindersUI();
+      });
+      els.reminderList.appendChild(card);
+    }
+  } catch {}
+}
+
+async function loadNotesUI() {
+  try {
+    const data = await api("/api/notes");
+    const items = data.items || [];
+    els.notesList.innerHTML = "";
+    if (!items.length) {
+      els.notesList.innerHTML = `<div class="empty-state">Ask Lavisto to "save a note" anytime.</div>`;
+      return;
+    }
+    for (const n of items.slice(0, 8)) {
+      const card = document.createElement("div");
+      card.className = "list-card";
+      card.innerHTML = `<div class="list-card-body"><div class="list-card-title"></div><div class="list-card-sub"></div></div>`;
+      card.querySelector(".list-card-title").textContent = n.title;
+      card.querySelector(".list-card-sub").textContent = `${n.updatedAt} · ${n.preview}`;
+      els.notesList.appendChild(card);
+    }
+  } catch {}
+}
+
+function playGentleChime() {
+  try {
+    const ac = state.audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+    const osc = ac.createOscillator();
+    const g = ac.createGain();
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(660, ac.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(880, ac.currentTime + 0.25);
+    g.gain.setValueAtTime(0.08, ac.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.001, ac.currentTime + 0.55);
+    osc.connect(g);
+    g.connect(ac.destination);
+    osc.start();
+    osc.stop(ac.currentTime + 0.55);
+  } catch {}
+}
+
+async function pollDueReminders() {
+  try {
+    const data = await api("/api/reminders/due");
+    const due = data.due || [];
+    if (!due.length) return;
+    loadRemindersUI();
+    for (const rem of due) {
+      playGentleChime();
+      showToolToast(`Reminder: ${rem.message}`);
+      if (state.isLive && state.session) {
+        await state.session.send({
+          event_type: "input",
+          content: [{ type: "text", text: `[REMINDER DUE NOW]: Please speak this reminder aloud to the user warmly and concisely right now: "${rem.message}"` }],
+          mode: "immediate",
+        });
+      } else if ("speechSynthesis" in window) {
+        const u = new SpeechSynthesisUtterance(`Reminder: ${rem.message}`);
+        window.speechSynthesis.speak(u);
+      }
+    }
+  } catch {}
+}
+
+async function pollDesktopStatus() {
+  if (!state.config?.autoMuteMeetings) {
+    if (state.meetingMuted) {
+      state.meetingMuted = false;
+      state.meetingApp = "";
+      applyEffectiveMicState();
+    }
+    return;
+  }
+  try {
+    const st = await api("/api/desktop/status");
+    const was = state.meetingMuted;
+    state.meetingMuted = !!st.inMeeting;
+    state.meetingApp = st.meetingApp || "";
+    if (was !== state.meetingMuted) {
+      applyEffectiveMicState();
+      if (state.meetingMuted) {
+        showToolToast(`Auto-muted for ${state.meetingApp}`);
+      } else {
+        showToolToast("Meeting ended — Lavisto mic resumed");
+      }
+    }
+  } catch {}
+}
+
 async function handleFunctionCall(ev) {
   const { call_id, name, arguments: args } = ev;
   let result = {};
@@ -471,31 +828,57 @@ async function handleFunctionCall(ev) {
     } else if (name === "capture_desktop_screen") {
       showToolToast("Looking at your Windows screen...");
       const shot = await api("/api/desktop/screenshot");
-      // Send the live screen frame over WebRTC DataChannel
       if (state.session && shot.data) {
-        await state.session.send({
-          event_type: "input.video.append",
-          data: shot.data,
-          mime_type: "image/jpeg",
-        });
+        await state.session.send({ event_type: "input.video.append", data: shot.data, mime_type: "image/jpeg" });
       }
-      result = { ok: true, note: "Desktop screenshot frame sent to your visual stream." };
-    } else if (name === "open_url_or_app") {
-      const target = args?.target || "";
-      showToolToast(`Opening ${target}...`);
-      await api("/api/desktop/open", {
-        method: "POST",
-        body: JSON.stringify({ target }),
-      });
-      result = { ok: true, opened: target };
+      result = { ok: true, note: "Fresh desktop screenshot sent to your visual stream." };
+    } else if (name === "read_clipboard") {
+      showToolToast("Reading your Windows clipboard...");
+      const clip = await api("/api/desktop/clipboard");
+      result = { ok: true, text: clip.text || "(clipboard is empty)" };
     } else if (name === "copy_to_clipboard") {
       const text = args?.text || "";
       showToolToast("Copied to Windows clipboard");
-      await api("/api/desktop/clipboard", {
-        method: "POST",
-        body: JSON.stringify({ text }),
-      });
+      await api("/api/desktop/clipboard", { method: "POST", body: JSON.stringify({ text }) });
       result = { ok: true, copied_length: text.length };
+    } else if (name === "open_url_or_app") {
+      const target = args?.target || "";
+      showToolToast(`Opening ${target}...`);
+      await api("/api/desktop/open", { method: "POST", body: JSON.stringify({ target }) });
+      result = { ok: true, opened: target };
+    } else if (name === "media_control") {
+      const action = args?.action || "";
+      showToolToast(`Media: ${action.replace("_", " ")}`);
+      await api("/api/desktop/media", { method: "POST", body: JSON.stringify({ action }) });
+      result = { ok: true, action };
+    } else if (name === "remember_fact") {
+      const fact = args?.fact || "";
+      const category = args?.category || "general";
+      showToolToast("Saved to Living Memory");
+      const res = await api("/api/memory", { method: "POST", body: JSON.stringify({ fact, category }) });
+      loadMemoryUI();
+      result = { ok: true, saved: res.item };
+    } else if (name === "forget_fact") {
+      const query = args?.query || "";
+      showToolToast("Updated Living Memory");
+      const res = await api("/api/memory", { method: "DELETE", body: JSON.stringify({ query }) });
+      loadMemoryUI();
+      result = { ok: true, removed_count: res.removed || 0 };
+    } else if (name === "set_reminder") {
+      const message = args?.message || "Reminder";
+      const minutes = Number(args?.minutes || 5);
+      showToolToast(`Reminder set for ${minutes} min`);
+      const res = await api("/api/reminders", { method: "POST", body: JSON.stringify({ message, minutes }) });
+      loadRemindersUI();
+      result = { ok: true, reminder: res.item };
+    } else if (name === "save_note") {
+      const title = args?.title || "Voice Note";
+      const content = args?.content || "";
+      const category = args?.category || "note";
+      showToolToast(`Saved note: ${title}`);
+      const res = await api("/api/notes", { method: "POST", body: JSON.stringify({ title, content, category }) });
+      loadNotesUI();
+      result = { ok: true, saved_file: res.note?.filename };
     } else {
       isError = true;
       result = { error: `Unknown tool: ${name}` };
@@ -517,9 +900,9 @@ async function handleFunctionCall(ev) {
 }
 
 // =========================================================================
-// Gemini Live Interactions WebRTC Session Lifecycle
+// Gemini Live Interactions WebRTC Session
 // =========================================================================
-async function startLiveSession() {
+async function startLiveSession(forceMediaRebuild = false) {
   if (state.isConnecting || state.isLive) return;
   if (!state.hasApiKey) {
     els.setupModal.classList.remove("hidden");
@@ -533,11 +916,11 @@ async function startLiveSession() {
   setStatus("connecting", "Connecting...");
 
   try {
-    const mediaStream = await ensureLocalMedia();
+    const mediaStream = await ensureLocalMedia(forceMediaRebuild);
+    await applySpeakerDevice();
     const { interactionId, authToken } = await api("/api/live/session", { method: "POST" });
     state.interactionId = interactionId;
     state.authToken = authToken;
-
     await connectWebRTC(interactionId, authToken, mediaStream);
   } catch (err) {
     state.isConnecting = false;
@@ -558,7 +941,7 @@ async function connectWebRTC(interactionId, authToken, mediaStream) {
       pc.addEventListener("track", (event) => {
         if (event.track.kind === "audio") {
           const stream = event.streams?.[0] || new MediaStream([event.track]);
-          attachRemoteAudioAnalyser(stream);
+          attachAudioAnalyser(stream, "remote");
         }
       });
     },
@@ -574,12 +957,12 @@ async function connectWebRTC(interactionId, authToken, mediaStream) {
   state.session = session;
   state.isConnecting = false;
   state.isLive = true;
-  transport.setAudioEnabled(state.micEnabled);
+  applyEffectiveMicState();
   updateLiveButton();
   setStatus("live", "Seeing & Listening");
   renderCaptions();
+  syncScreenWatchLoop();
 
-  // Receive loop
   (async () => {
     try {
       for await (const ev of session.receive()) {
@@ -591,6 +974,7 @@ async function connectWebRTC(interactionId, authToken, mediaStream) {
             text: ev.text || "",
             updatedAt: Date.now(),
           });
+          upsertTranscript(ev.transcript_id, ev.source || "model", ev.text || "", false);
           renderCaptions();
         } else if (ev.event_type === "output.transcript.delta") {
           const cur = state.captions.get(ev.transcript_id) || {
@@ -601,41 +985,41 @@ async function connectWebRTC(interactionId, authToken, mediaStream) {
           cur.text += ev.text || "";
           cur.updatedAt = Date.now();
           state.captions.set(ev.transcript_id, cur);
+          upsertTranscript(ev.transcript_id, cur.source, ev.text || "", true);
           renderCaptions();
         } else if (ev.event_type === "output.transcript.stop") {
           const cur = state.captions.get(ev.transcript_id);
           if (cur) {
-            if (ev.text) cur.text = ev.text;
+            if (ev.text) {
+              cur.text = ev.text;
+              upsertTranscript(ev.transcript_id, cur.source, ev.text, false);
+            }
             cur.updatedAt = Date.now();
             renderCaptions();
           }
         } else if (ev.event_type === "function_call") {
           handleFunctionCall(ev).catch((e) => console.warn("Tool error:", e));
         } else if (ev.event_type === "interaction.requires_reconnection") {
-          // Seamless server-requested reconnection keeping media tracks alive
           showToolToast("Refreshing live connection...");
-          try {
-            await session.detach();
-          } catch {}
+          try { await session.detach(); } catch {}
           if (state.shouldStayLive && state.mediaStream) {
             await connectWebRTC(state.interactionId, state.authToken, state.mediaStream);
           }
           return;
         } else if (ev.event_type === "error") {
-          const errMsg = ev.error?.message || ev.message || "Live session error";
-          showError(errMsg);
+          showError(ev.error?.message || ev.message || "Live session error");
         }
       }
     } catch (err) {
-      if (state.shouldStayLive) {
-        console.warn("Live receive ended:", err);
-      }
+      if (state.shouldStayLive) console.warn("Live receive ended:", err);
     } finally {
       if (state.session === session) {
         state.isLive = false;
         state.isConnecting = false;
         state.session = null;
         state.transport = null;
+        clearInterval(state.screenWatchTimer);
+        state.screenWatchTimer = null;
         updateLiveButton();
         setStatus("idle", "Paused");
         renderCaptions();
@@ -646,6 +1030,8 @@ async function connectWebRTC(interactionId, authToken, mediaStream) {
 
 async function stopLiveSession() {
   state.shouldStayLive = false;
+  clearInterval(state.screenWatchTimer);
+  state.screenWatchTimer = null;
   const sess = state.session;
   state.session = null;
   state.transport = null;
@@ -653,127 +1039,108 @@ async function stopLiveSession() {
   state.isConnecting = false;
   updateLiveButton();
   setStatus("idle", "Ready");
-
   if (sess) {
-    try {
-      await sess.complete();
-    } catch {
-      try {
-        await sess.detach();
-      } catch {}
-    }
+    try { await sess.complete(); } catch { try { await sess.detach(); } catch {} }
   }
   renderCaptions();
 }
 
+// =========================================================================
+// Controls, Hotkeys, Push-to-Talk & Auto-Updater
+// =========================================================================
 async function toggleMic() {
   state.micEnabled = !state.micEnabled;
-  if (state.transport) {
-    try {
-      state.transport.setAudioEnabled(state.micEnabled);
-    } catch {}
-  }
-  if (state.mediaStream) {
-    for (const t of state.mediaStream.getAudioTracks()) {
-      t.enabled = state.micEnabled;
-    }
-  }
-  updateMediaButtons();
+  applyEffectiveMicState();
   api("/api/config", { method: "POST", body: JSON.stringify({ micEnabled: state.micEnabled }) }).catch(() => {});
 }
+
+window.__lavistoGlobalMicHotkey = () => {
+  toggleMic();
+  showToolToast(state.micEnabled ? "Microphone Unmuted" : "Microphone Muted");
+};
 
 async function toggleCamera() {
   state.camEnabled = !state.camEnabled;
   if (state.mediaStream) {
-    for (const t of state.mediaStream.getVideoTracks()) {
-      t.enabled = state.camEnabled;
-    }
+    for (const t of state.mediaStream.getVideoTracks()) t.enabled = state.camEnabled;
   }
   if (state.transport) {
-    try {
-      state.transport.setVideoEnabled(state.camEnabled);
-    } catch {}
+    try { state.transport.setVideoEnabled(state.camEnabled); } catch {}
   }
   updateMediaButtons();
   api("/api/config", { method: "POST", body: JSON.stringify({ cameraEnabled: state.camEnabled }) }).catch(() => {});
 }
 
-async function sendScreenSnapshot() {
-  if (!state.isLive || !state.session) {
-    showToolToast("Tap Go Live first so Lavisto can see your screen");
-    return;
+async function toggleScreenWatch() {
+  state.screenWatch = !state.screenWatch;
+  api("/api/config", { method: "POST", body: JSON.stringify({ continuousScreenWatch: state.screenWatch }) }).catch(() => {});
+  if (state.screenWatch) {
+    showToolToast(state.isLive ? "Continuous Screen Watch ON" : "Screen Watch armed — tap Go Live");
+  } else {
+    showToolToast("Screen Watch paused");
   }
-  try {
-    showToolToast("Sending desktop screenshot to Lavisto...");
-    const shot = await api("/api/desktop/screenshot");
-    if (shot.data) {
-      await state.session.send({
-        event_type: "input.video.append",
-        data: shot.data,
-        mime_type: "image/jpeg",
-      });
-      await state.session.send({
-        event_type: "input",
-        content: [{ type: "text", text: "I just shared my Windows desktop screen with you. Take a quick look and tell me if you see it." }],
-        mode: "immediate",
-      });
-    }
-  } catch (err) {
-    showError(err.message);
-  }
+  syncScreenWatchLoop();
 }
 
-// =========================================================================
-// Event Listeners & Initialization
-// =========================================================================
-els.btnLive.addEventListener("click", () => {
-  if (state.isLive || state.isConnecting) {
-    stopLiveSession();
-  } else {
-    startLiveSession();
+// Push-to-Talk via Spacebar when focused outside inputs
+window.addEventListener("keydown", (e) => {
+  if (!state.config?.pushToTalk || e.code !== "Space" || e.repeat) return;
+  const tag = document.activeElement?.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+  e.preventDefault();
+  state.pttHeld = true;
+  applyEffectiveMicState();
+});
+
+window.addEventListener("keyup", (e) => {
+  if (!state.config?.pushToTalk || e.code !== "Space") return;
+  if (state.pttHeld) {
+    state.pttHeld = false;
+    applyEffectiveMicState();
   }
 });
 
+// Native borderless window drag from topbar
+els.dragHandle.addEventListener("mousedown", (e) => {
+  if (e.button !== 0) return;
+  api("/api/window/drag", { method: "POST" }).catch(() => {});
+});
+
+els.btnLive.addEventListener("click", () => (state.isLive || state.isConnecting ? stopLiveSession() : startLiveSession()));
 els.btnMic.addEventListener("click", toggleMic);
 els.btnCam.addEventListener("click", toggleCamera);
 els.webcamPip.addEventListener("click", toggleCamera);
-els.btnScreen.addEventListener("click", sendScreenSnapshot);
+els.btnScreen.addEventListener("click", toggleScreenWatch);
 
 els.chatForm.addEventListener("submit", async (e) => {
   e.preventDefault();
   const text = els.chatInput.value.trim();
   if (!text) return;
   els.chatInput.value = "";
-
-  if (!state.isLive || !state.session) {
-    await startLiveSession();
-  }
+  if (!state.isLive || !state.session) await startLiveSession();
   if (state.session) {
     const id = `local-${Date.now()}`;
     state.captions.set(id, { source: "user", text, updatedAt: Date.now() });
+    upsertTranscript(id, "user", text, false);
     renderCaptions();
     try {
-      await state.session.send({
-        event_type: "input",
-        content: [{ type: "text", text }],
-        mode: "immediate",
-      });
+      await state.session.send({ event_type: "input", content: [{ type: "text", text }], mode: "immediate" });
     } catch (err) {
       showError(err.message);
     }
   }
 });
 
-// Window mode controls
+// Window mode & chrome buttons
 async function setWindowMode(mode) {
   syncModeUI(mode);
   await api("/api/window/mode", { method: "POST", body: JSON.stringify({ mode }) }).catch(() => {});
 }
-
 els.btnMini.addEventListener("click", () => setWindowMode("mini"));
 els.btnFloating.addEventListener("click", () => setWindowMode("floating"));
 els.btnStudio.addEventListener("click", () => setWindowMode("studio"));
 els.btnHideTray.addEventListener("click", () => api("/api/window/hide", { method: "POST" }).catch(() => {}));
+els.btnQuit.addEventListener("click", () => api("/api/window/quit", { method: "POST" }).catch(() => {}));
 
 els.btnPin.addEventListener("click", async () => {
   const next = !state.config.alwaysOnTop;
@@ -790,6 +1157,31 @@ els.toggleTopMost.addEventListener("change", async () => {
   await api("/api/window/topmost", { method: "POST", body: JSON.stringify({ alwaysOnTop: next }) }).catch(() => {});
 });
 
+els.toggleFrameless.addEventListener("change", async () => {
+  const frameless = els.toggleFrameless.checked;
+  state.config.framelessFloating = frameless;
+  await api("/api/window/frameless", { method: "POST", body: JSON.stringify({ frameless }) }).catch(() => {});
+});
+
+els.sliderOpacity.addEventListener("input", () => {
+  const op = Number(els.sliderOpacity.value);
+  els.opacityVal.textContent = `${op}%`;
+  state.config.opacity = op;
+  api("/api/window/opacity", { method: "POST", body: JSON.stringify({ opacity: op }) }).catch(() => {});
+});
+
+els.togglePtt.addEventListener("change", () => {
+  state.config.pushToTalk = els.togglePtt.checked;
+  state.pttHeld = false;
+  applyEffectiveMicState();
+  api("/api/config", { method: "POST", body: JSON.stringify({ pushToTalk: state.config.pushToTalk }) }).catch(() => {});
+});
+
+els.toggleAutoMute.addEventListener("change", () => {
+  state.config.autoMuteMeetings = els.toggleAutoMute.checked;
+  api("/api/config", { method: "POST", body: JSON.stringify({ autoMuteMeetings: state.config.autoMuteMeetings }) }).catch(() => {});
+});
+
 els.toggleAutoStart.addEventListener("change", async () => {
   const enabled = els.toggleAutoStart.checked;
   try {
@@ -800,61 +1192,171 @@ els.toggleAutoStart.addEventListener("change", async () => {
   }
 });
 
+// Studio tabs switching
+for (const btn of document.querySelectorAll(".tab-btn")) {
+  btn.addEventListener("click", () => {
+    const target = btn.dataset.tab;
+    document.querySelectorAll(".tab-btn").forEach((b) => b.classList.toggle("active", b === btn));
+    document.querySelectorAll(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === `tab-${target}`));
+    if (target === "memory") {
+      loadMemoryUI();
+      loadRemindersUI();
+      loadNotesUI();
+    } else if (target === "desktop") {
+      refreshMediaDevices();
+    }
+  });
+}
+
+// Memory, Reminders, Notes, Transcript forms
+els.memoryForm.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const fact = els.memoryInput.value.trim();
+  if (!fact) return;
+  els.memoryInput.value = "";
+  await api("/api/memory", { method: "POST", body: JSON.stringify({ fact, category: "user" }) }).catch(() => {});
+  loadMemoryUI();
+  showToolToast("Saved to Living Memory");
+});
+
+els.reminderForm.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const message = els.reminderMsg.value.trim();
+  const minutes = Number(els.reminderMin.value || 15);
+  if (!message) return;
+  els.reminderMsg.value = "";
+  await api("/api/reminders", { method: "POST", body: JSON.stringify({ message, minutes }) }).catch(() => {});
+  loadRemindersUI();
+  showToolToast(`Reminder set for ${minutes} min`);
+});
+
+for (const chip of document.querySelectorAll(".chip-btn")) {
+  chip.addEventListener("click", async () => {
+    const message = chip.dataset.quickRem;
+    const minutes = Number(chip.dataset.quickMin || 25);
+    await api("/api/reminders", { method: "POST", body: JSON.stringify({ message, minutes }) }).catch(() => {});
+    loadRemindersUI();
+    showToolToast(`Timer set: ${minutes} min`);
+  });
+}
+
+els.btnOpenNotesFolder.addEventListener("click", () => {
+  api("/api/desktop/open", { method: "POST", body: JSON.stringify({ target: "notes_folder" }) }).catch((e) => showError(e.message));
+});
+
+els.btnCopyTranscript.addEventListener("click", async () => {
+  const advName = resolveCurrentAdvisor().name;
+  const text = state.transcript.map((m) => `[${m.time}] ${m.source === "user" ? "You" : advName}: ${m.text}`).join("\n");
+  if (!text) return;
+  await api("/api/desktop/clipboard", { method: "POST", body: JSON.stringify({ text }) }).catch(() => {});
+  showToolToast("Full transcript copied to clipboard");
+});
+
+els.btnSaveTranscript.addEventListener("click", async () => {
+  const advName = resolveCurrentAdvisor().name;
+  const content = state.transcript.map((m) => `- **${m.source === "user" ? "You" : advName}** (${m.time}): ${m.text}`).join("\n");
+  if (!content) return;
+  await api("/api/notes", { method: "POST", body: JSON.stringify({ title: `Chat with ${advName}`, content, category: "transcript" }) }).catch(() => {});
+  loadNotesUI();
+  showToolToast("Transcript saved to Documents/Lavisto Notes");
+});
+
+els.btnClearTranscript.addEventListener("click", () => {
+  state.transcript = [];
+  state.captions.clear();
+  renderTranscript();
+  renderCaptions();
+});
+
+// Custom Photo Upload
 els.avatarUpload.addEventListener("change", () => {
   const file = els.avatarUpload.files?.[0];
   if (!file) return;
   const reader = new FileReader();
-  reader.onload = async () => {
-    try {
-      // Resize uploaded photo cleanly on an offscreen canvas to crisp 640px JPEG
-      const img = new Image();
-      img.onload = async () => {
-        const c = document.createElement("canvas");
-        const maxSide = 720;
-        const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
-        c.width = Math.round(img.width * scale);
-        c.height = Math.round(img.height * scale);
-        c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
-        const dataUrl = c.toDataURL("image/jpeg", 0.88);
-        await api("/api/avatar/upload", {
-          method: "POST",
-          body: JSON.stringify({ dataUrl, name: state.config.customName || "My Companion" }),
-        });
-        state.config.hasCustomAvatar = true;
-        state.config.advisorId = "custom";
-        renderAdvisorCards();
-        loadAvatarPortrait();
-        showToolToast("Custom real-photo avatar saved!");
-      };
-      img.src = reader.result;
-    } catch (err) {
-      showError(err.message);
-    }
+  reader.onload = () => {
+    const img = new Image();
+    img.onload = async () => {
+      const c = document.createElement("canvas");
+      const maxSide = 720;
+      const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
+      c.width = Math.round(img.width * scale);
+      c.height = Math.round(img.height * scale);
+      c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+      const dataUrl = c.toDataURL("image/jpeg", 0.88);
+      await api("/api/avatar/upload", {
+        method: "POST",
+        body: JSON.stringify({ dataUrl, name: state.config.customName || "My Companion" }),
+      });
+      state.config.hasCustomAvatar = true;
+      state.config.advisorId = "custom";
+      renderAdvisorCards();
+      loadAvatarPortrait();
+      showToolToast("Custom real-photo avatar saved!");
+    };
+    img.src = reader.result;
   };
   reader.readAsDataURL(file);
 });
 
+// Apply & Reconnect Live Settings
 els.btnSaveSettings.addEventListener("click", async () => {
   try {
-    await api("/api/config", {
-      method: "POST",
-      body: JSON.stringify({
-        advisorId: state.config.advisorId,
-        voice: els.selectVoice.value,
-        language: els.selectLang.value,
-        alwaysOnTop: els.toggleTopMost.checked,
-        autoConnect: els.toggleAutoConnect.checked,
-        customPrompt: els.customPrompt.value,
-      }),
-    });
-    showToolToast("Settings saved!");
+    const prevCam = state.config.cameraDeviceId;
+    const prevMic = state.config.micDeviceId;
+    const updated = {
+      advisorId: state.config.advisorId,
+      voice: els.selectVoice.value,
+      language: els.selectLang.value,
+      proactiveVision: els.toggleProactive.checked,
+      pushToTalk: els.togglePtt.checked,
+      wakeWord: els.inputWakeword.value.trim(),
+      customPrompt: els.customPrompt.value,
+      alwaysOnTop: els.toggleTopMost.checked,
+      framelessFloating: els.toggleFrameless.checked,
+      opacity: Number(els.sliderOpacity.value),
+      autoMuteMeetings: els.toggleAutoMute.checked,
+      autoConnect: els.toggleAutoConnect.checked,
+      cameraDeviceId: els.selectCamDevice.value,
+      micDeviceId: els.selectMicDevice.value,
+      speakerDeviceId: els.selectSpkDevice.value,
+      customApprovedApps: els.inputCustomApps.value.trim(),
+    };
+    const res = await api("/api/config", { method: "POST", body: JSON.stringify(updated) });
+    state.config = res.config;
+    await applySpeakerDevice();
+    showToolToast("Settings applied!");
+    const devicesChanged = prevCam !== updated.cameraDeviceId || prevMic !== updated.micDeviceId;
     if (state.isLive) {
       await stopLiveSession();
-      await startLiveSession();
+      await startLiveSession(devicesChanged);
     }
   } catch (err) {
     showError(err.message);
   }
+});
+
+// 1-Click Auto-Update check
+async function checkUpdates(silent = true) {
+  try {
+    const info = await api("/api/update/check");
+    state.latestDownloadUrl = info.downloadUrl || "";
+    if (info.updateAvailable) {
+      els.updateBannerText.textContent = `Lavisto v${info.latestVersion} is ready!`;
+      els.updateBanner.classList.remove("hidden");
+    } else if (!silent) {
+      showToolToast(`You're on the latest version (v${info.currentVersion})`);
+    }
+  } catch {
+    if (!silent) showToolToast("Could not reach update server");
+  }
+}
+
+els.btnCheckUpdate.addEventListener("click", () => checkUpdates(false));
+els.btnDownloadUpdate.addEventListener("click", () => {
+  if (!state.latestDownloadUrl) return;
+  api("/api/desktop/open", { method: "POST", body: JSON.stringify({ target: state.latestDownloadUrl }) }).catch(() => {
+    window.open(state.latestDownloadUrl, "_blank");
+  });
 });
 
 // API key modal
@@ -865,15 +1367,10 @@ els.btnChangeKey.addEventListener("click", () => {
   els.setupKeyInput.focus();
 });
 
-document.getElementById("btn-cancel-key")?.addEventListener("click", () => {
-  els.setupModal.classList.add("hidden");
-});
+els.btnCancelKey.addEventListener("click", () => els.setupModal.classList.add("hidden"));
 
 els.btnGetKey.addEventListener("click", () => {
-  api("/api/desktop/open", {
-    method: "POST",
-    body: JSON.stringify({ target: "https://aistudio.google.com/apikey" }),
-  }).catch(() => {
+  api("/api/desktop/open", { method: "POST", body: JSON.stringify({ target: "https://aistudio.google.com/apikey" }) }).catch(() => {
     window.open("https://aistudio.google.com/apikey", "_blank");
   });
 });
@@ -888,7 +1385,6 @@ els.btnSaveKey.addEventListener("click", async () => {
   els.btnSaveKey.disabled = true;
   els.btnSaveKey.textContent = "Verifying...";
   els.setupError.classList.add("hidden");
-
   try {
     await api("/api/live/test-key", { method: "POST", body: JSON.stringify({ apiKey: key }) });
     await api("/api/config", { method: "POST", body: JSON.stringify({ apiKey: key }) });
@@ -913,20 +1409,32 @@ async function boot() {
   try {
     const data = await api("/api/config");
     state.config = data.config;
+    state.version = data.version || "2.0.0";
     state.advisors = data.advisors || [];
     state.hasApiKey = !!data.hasApiKey;
     state.maskedKey = data.maskedKey || "";
     state.micEnabled = data.config.micEnabled !== false;
     state.camEnabled = data.config.cameraEnabled !== false;
+    state.screenWatch = !!data.config.continuousScreenWatch;
 
     els.selectVoice.value = data.config.voice || "Fola";
     els.selectLang.value = data.config.language || "en-US";
+    els.toggleProactive.checked = data.config.proactiveVision !== false;
+    els.togglePtt.checked = !!data.config.pushToTalk;
+    els.inputWakeword.value = data.config.wakeWord || "";
+    els.customPrompt.value = data.config.customPrompt || "";
+
     els.toggleTopMost.checked = !!data.config.alwaysOnTop;
     els.btnPin.classList.toggle("active", !!data.config.alwaysOnTop);
+    els.toggleFrameless.checked = data.config.framelessFloating !== false;
+    els.sliderOpacity.value = String(data.config.opacity || 100);
+    els.opacityVal.textContent = `${data.config.opacity || 100}%`;
+    els.toggleAutoMute.checked = data.config.autoMuteMeetings !== false;
     els.toggleAutoConnect.checked = data.config.autoConnect !== false;
     els.toggleAutoStart.checked = !!data.config.startWithWindows;
-    els.customPrompt.value = data.config.customPrompt || "";
+    els.inputCustomApps.value = data.config.customApprovedApps || "";
     els.keyStatusText.textContent = state.hasApiKey ? `Connected (${state.maskedKey})` : "Not connected";
+    els.versionText.textContent = `Lavisto Desktop Agent v${state.version}`;
 
     syncModeUI(data.config.windowMode || "floating");
     renderAdvisorCards();
@@ -934,6 +1442,15 @@ async function boot() {
     updateMediaButtons();
     updateLiveButton();
     renderCaptions();
+    renderTranscript();
+    loadMemoryUI();
+    loadRemindersUI();
+    loadNotesUI();
+    refreshMediaDevices();
+
+    state.desktopPollTimer = setInterval(pollDesktopStatus, 3000);
+    state.reminderPollTimer = setInterval(pollDueReminders, 2000);
+    setTimeout(() => checkUpdates(true), 4000);
 
     if (!state.hasApiKey) {
       els.setupModal.classList.remove("hidden");

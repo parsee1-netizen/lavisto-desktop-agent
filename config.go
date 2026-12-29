@@ -9,45 +9,64 @@ import (
 	"sync"
 )
 
+const AppVersion = "2.0.0"
+
 type AppConfig struct {
-	APIKey           string `json:"apiKey"`
-	AdvisorID        string `json:"advisorId"`
-	Voice            string `json:"voice"`
-	Language         string `json:"language"`
-	WindowMode       string `json:"windowMode"` // "floating" | "mini" | "studio"
-	AlwaysOnTop      bool   `json:"alwaysOnTop"`
-	AutoConnect      bool   `json:"autoConnect"`
-	CameraEnabled    bool   `json:"cameraEnabled"`
-	MicEnabled       bool   `json:"micEnabled"`
-	ProactiveVision  bool   `json:"proactiveVision"`
-	StartWithWindows bool   `json:"startWithWindows"`
-	CustomName       string `json:"customName"`
-	CustomPrompt     string `json:"customPrompt"`
-	HasCustomAvatar  bool   `json:"hasCustomAvatar"`
+	APIKey                string `json:"apiKey"`
+	AdvisorID             string `json:"advisorId"`
+	Voice                 string `json:"voice"`
+	Language              string `json:"language"`
+	WindowMode            string `json:"windowMode"` // "floating" | "mini" | "studio"
+	AlwaysOnTop           bool   `json:"alwaysOnTop"`
+	FramelessFloating     bool   `json:"framelessFloating"`
+	Opacity               int    `json:"opacity"` // 45..100
+	AutoConnect           bool   `json:"autoConnect"`
+	CameraEnabled         bool   `json:"cameraEnabled"`
+	MicEnabled            bool   `json:"micEnabled"`
+	ProactiveVision       bool   `json:"proactiveVision"`
+	ContinuousScreenWatch bool   `json:"continuousScreenWatch"`
+	AutoMuteMeetings      bool   `json:"autoMuteMeetings"`
+	PushToTalk            bool   `json:"pushToTalk"`
+	WakeWord              string `json:"wakeWord"`
+	StartWithWindows      bool   `json:"startWithWindows"`
+	CustomName            string `json:"customName"`
+	CustomPrompt          string `json:"customPrompt"`
+	CustomApprovedApps    string `json:"customApprovedApps"` // comma-separated app names
+	CameraDeviceID        string `json:"cameraDeviceId"`
+	MicDeviceID           string `json:"micDeviceId"`
+	SpeakerDeviceID       string `json:"speakerDeviceId"`
+	HasCustomAvatar       bool   `json:"hasCustomAvatar"`
 }
 
 type ConfigStore struct {
-	mu       sync.RWMutex
-	dir      string
-	path     string
-	avatar   string
-	config   AppConfig
+	mu     sync.RWMutex
+	dir    string
+	path   string
+	avatar string
+	config AppConfig
 }
 
 func defaultConfig() AppConfig {
 	return AppConfig{
-		AdvisorID:        "maya",
-		Voice:            "Fola",
-		Language:         "en-US",
-		WindowMode:       "floating",
-		AlwaysOnTop:      true,
-		AutoConnect:      true,
-		CameraEnabled:    true,
-		MicEnabled:       true,
-		ProactiveVision:  true,
-		StartWithWindows: false,
-		CustomName:       "My Companion",
-		CustomPrompt:     "",
+		AdvisorID:             "maya",
+		Voice:                 "Fola",
+		Language:              "en-US",
+		WindowMode:            "floating",
+		AlwaysOnTop:           true,
+		FramelessFloating:     true,
+		Opacity:               100,
+		AutoConnect:           true,
+		CameraEnabled:         true,
+		MicEnabled:            true,
+		ProactiveVision:       true,
+		ContinuousScreenWatch: false,
+		AutoMuteMeetings:      true,
+		PushToTalk:            false,
+		WakeWord:              "",
+		StartWithWindows:      false,
+		CustomName:            "My Companion",
+		CustomPrompt:          "",
+		CustomApprovedApps:    "",
 	}
 }
 
@@ -69,13 +88,17 @@ func NewConfigStore() *ConfigStore {
 	return cs
 }
 
+func (cs *ConfigStore) Dir() string {
+	return cs.dir
+}
+
 func (cs *ConfigStore) load() {
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
 
 	data, err := os.ReadFile(cs.path)
 	if err == nil {
-		var loaded AppConfig
+		loaded := defaultConfig()
 		if json.Unmarshal(data, &loaded) == nil {
 			if loaded.AdvisorID == "" {
 				loaded.AdvisorID = "maya"
@@ -89,6 +112,9 @@ func (cs *ConfigStore) load() {
 			if loaded.WindowMode == "" {
 				loaded.WindowMode = "floating"
 			}
+			if loaded.Opacity < 45 || loaded.Opacity > 100 {
+				loaded.Opacity = 100
+			}
 			cs.config = loaded
 		}
 	}
@@ -97,7 +123,6 @@ func (cs *ConfigStore) load() {
 	} else {
 		cs.config.HasCustomAvatar = false
 	}
-	// Sync real startup registry status on Windows
 	cs.config.StartWithWindows = platformGetAutoStart()
 }
 
@@ -112,6 +137,12 @@ func (cs *ConfigStore) Update(fn func(*AppConfig)) error {
 	defer cs.mu.Unlock()
 	fn(&cs.config)
 	cs.config.APIKey = strings.TrimSpace(cs.config.APIKey)
+	if cs.config.Opacity < 45 {
+		cs.config.Opacity = 45
+	}
+	if cs.config.Opacity > 100 {
+		cs.config.Opacity = 100
+	}
 	if _, err := os.Stat(cs.avatar); err == nil {
 		cs.config.HasCustomAvatar = true
 	}

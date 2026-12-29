@@ -20,38 +20,27 @@ func newPlatformHost(store *ConfigStore) *LinuxDevHost {
 }
 
 func (h *LinuxDevHost) Run(appURL string) {
-	fmt.Printf("Lavisto Desktop Agent dev server running at %s\n", appURL)
+	fmt.Printf("Lavisto Desktop Agent v%s dev server running at %s\n", AppVersion, appURL)
 	ch := make(chan os.Signal, 1)
 	signal.Notify(ch, syscall.SIGINT, syscall.SIGTERM)
 	<-ch
 }
 
-func (h *LinuxDevHost) SetMode(mode string) {
-	log.Printf("[dev] SetMode(%s)", mode)
-}
-
-func (h *LinuxDevHost) SetTopMost(top bool) {
-	log.Printf("[dev] SetTopMost(%v)", top)
-}
-
-func (h *LinuxDevHost) HideToTray() {
-	log.Printf("[dev] HideToTray()")
-}
-
-func (h *LinuxDevHost) Quit() {
-	log.Printf("[dev] Quit()")
-	os.Exit(0)
-}
-
-func (h *LinuxDevHost) GetActiveWindow() string {
-	return "Lavisto Desktop Agent (Preview)"
-}
+func (h *LinuxDevHost) SetMode(mode string)          { log.Printf("[dev] SetMode(%s)", mode) }
+func (h *LinuxDevHost) SetTopMost(top bool)          { log.Printf("[dev] SetTopMost(%v)", top) }
+func (h *LinuxDevHost) SetFrameless(frameless bool)  { log.Printf("[dev] SetFrameless(%v)", frameless) }
+func (h *LinuxDevHost) SetOpacity(percent int)       { log.Printf("[dev] SetOpacity(%d%%)", percent) }
+func (h *LinuxDevHost) StartDrag()                   {}
+func (h *LinuxDevHost) HideToTray()                  { log.Printf("[dev] HideToTray()") }
+func (h *LinuxDevHost) Quit()                        { os.Exit(0) }
+func (h *LinuxDevHost) GetActiveWindow() string      { return "Lavisto Desktop Agent (Preview)" }
+func (h *LinuxDevHost) IsMeetingActive() (bool, string) { return false, "" }
 
 func (h *LinuxDevHost) CaptureDesktopJPEG() (string, error) {
-	return "", errors.New("desktop screen capture is available on Windows")
+	return "", errors.New("desktop screen capture runs on Windows")
 }
 
-func (h *LinuxDevHost) OpenTarget(target string) error {
+func (h *LinuxDevHost) OpenTarget(target string, extraApproved []string) error {
 	log.Printf("[dev] OpenTarget(%s)", target)
 	return nil
 }
@@ -61,10 +50,14 @@ func (h *LinuxDevHost) CopyClipboard(text string) error {
 	return nil
 }
 
-func platformGetAutoStart() bool {
-	return false
+func (h *LinuxDevHost) ReadClipboard() (string, error) {
+	return "Sample clipboard preview text", nil
 }
 
-func platformSetAutoStart(enabled bool) error {
+func (h *LinuxDevHost) MediaControl(action string) error {
+	log.Printf("[dev] MediaControl(%s)", action)
 	return nil
 }
+
+func platformGetAutoStart() bool       { return false }
+func platformSetAutoStart(bool) error  { return nil }

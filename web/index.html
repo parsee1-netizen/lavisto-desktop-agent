@@ -37,9 +37,9 @@
     </div>
   </div>
 
-  <!-- Top Desktop Control Bar -->
-  <header class="topbar">
-    <div class="brand-left">
+  <!-- Top Draggable Desktop Bar -->
+  <header class="topbar" id="drag-topbar">
+    <div class="brand-left" id="drag-handle" title="Drag anywhere to move Lavisto on your desktop">
       <img src="/assets/icon.png" alt="" class="brand-icon" />
       <div class="brand-meta">
         <span id="active-name" class="brand-name">Maya</span>
@@ -51,23 +51,32 @@
     </div>
 
     <div class="window-controls">
-      <button id="btn-pin" class="icon-btn active" type="button" title="Always on Top (pinned over Windows apps)">
-        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>
+      <button id="btn-pin" class="icon-btn active" type="button" title="Always on Top">
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>
       </button>
       <button id="btn-mode-mini" class="icon-btn" type="button" title="Mini Floating Bubble">
-        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="13" y="13" width="8" height="8" rx="2"/><path d="M3 10V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v4"/><path d="M3 14v5a2 2 0 0 0 2 2h4"/></svg>
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="13" y="13" width="8" height="8" rx="2"/><path d="M3 10V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v4"/><path d="M3 14v5a2 2 0 0 0 2 2h4"/></svg>
       </button>
       <button id="btn-mode-floating" class="icon-btn active" type="button" title="Floating Companion">
-        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="3" width="12" height="18" rx="3"/></svg>
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="3" width="12" height="18" rx="3"/></svg>
       </button>
-      <button id="btn-mode-studio" class="icon-btn" type="button" title="Expanded Studio &amp; Settings">
-        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="13" y1="4" x2="13" y2="20"/></svg>
+      <button id="btn-mode-studio" class="icon-btn" type="button" title="Expanded Studio, Memory &amp; Settings">
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="13" y1="4" x2="13" y2="20"/></svg>
       </button>
       <button id="btn-hide-tray" class="icon-btn" type="button" title="Tuck to System Tray (Ctrl+Shift+L)">
-        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="12" x2="19" y2="12"/></svg>
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="12" x2="19" y2="12"/></svg>
+      </button>
+      <button id="btn-quit" class="icon-btn icon-close" type="button" title="Close Lavisto Desktop Agent">
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
       </button>
     </div>
   </header>
+
+  <!-- 1-Click Update Banner (only visible when a newer release exists on GitHub) -->
+  <div id="update-banner" class="update-banner hidden">
+    <span id="update-banner-text">Lavisto update available</span>
+    <button id="btn-download-update" class="update-btn" type="button">Update Now</button>
+  </div>
 
   <!-- Main Workspace -->
   <main class="workspace">
@@ -75,9 +84,15 @@
     <section class="stage-pane">
       <div class="avatar-frame" id="avatar-frame">
         <canvas id="avatar-canvas"></canvas>
-
-        <!-- Studio ambient speaking ring -->
         <div class="speaking-halo" id="speaking-halo"></div>
+
+        <!-- Status Badges Top-Left -->
+        <div class="live-badges" id="live-badges">
+          <span id="badge-screen-watch" class="mini-badge badge-amber hidden">WATCHING SCREEN</span>
+          <span id="badge-meeting-mute" class="mini-badge badge-violet hidden">MEETING AUTO-MUTE</span>
+          <span id="badge-ptt" class="mini-badge badge-blue hidden">HOLD SPACE TO TALK</span>
+          <span id="badge-reminder" class="mini-badge badge-green hidden"></span>
+        </div>
 
         <!-- Live User Webcam PiP Mirror -->
         <div class="webcam-pip" id="webcam-pip" title="Your live camera feed — click to toggle camera">
@@ -86,10 +101,10 @@
             <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><line x1="1" y1="1" x2="23" y2="23"/><path d="M21 21H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h3m3-3h6l2 3h4a2 2 0 0 1 2 2v9.34"/></svg>
             <span>Cam Off</span>
           </div>
-          <span class="pip-badge" id="pip-badge">LIVE VISION</span>
+          <span class="pip-badge hidden" id="pip-badge">SEEING YOU</span>
         </div>
 
-        <!-- Desktop Tool Notification Toast -->
+        <!-- Desktop Tool Toast -->
         <div id="tool-toast" class="tool-toast hidden"></div>
 
         <!-- Error Banner -->
@@ -102,7 +117,7 @@
           </div>
         </div>
 
-        <!-- Audio Level Visualizer Bar -->
+        <!-- Voice Visualizer Bars -->
         <div class="voice-bars" id="voice-bars" aria-hidden="true">
           <span></span><span></span><span></span><span></span><span></span><span></span><span></span>
         </div>
@@ -111,9 +126,9 @@
       <!-- Control Dock -->
       <div class="control-dock">
         <div class="dock-buttons">
-          <button id="btn-mic" class="dock-btn" type="button" title="Mute / Unmute Microphone">
-            <svg class="ico-on" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
-            <svg class="ico-off hidden" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="1" y1="1" x2="23" y2="23"/><path d="M9 9v3a3 3 0 0 0 5.12 2.12M15 9.34V4a3 3 0 0 0-5.94-.6"/><path d="M17 16.95A7 7 0 0 1 5 12v-2m14 0v2a7 7 0 0 1-.11 1.23"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
+          <button id="btn-mic" class="dock-btn" type="button" title="Mute / Unmute Mic (Ctrl+Shift+Space)">
+            <svg class="ico-on" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
+            <svg class="ico-off hidden" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="1" y1="1" x2="23" y2="23"/><path d="M9 9v3a3 3 0 0 0 5.12 2.12M15 9.34V4a3 3 0 0 0-5.94-.6"/><path d="M17 16.95A7 7 0 0 1 5 12v-2m14 0v2a7 7 0 0 1-.11 1.23"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
           </button>
 
           <button id="btn-live" class="live-btn" type="button">
@@ -122,16 +137,15 @@
           </button>
 
           <button id="btn-cam" class="dock-btn" type="button" title="Toggle Live Camera Vision">
-            <svg class="ico-on" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/></svg>
-            <svg class="ico-off hidden" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 16v1a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h2m5.66 0H14a2 2 0 0 1 2 2v3.34l1 1L23 7v10"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
+            <svg class="ico-on" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/></svg>
+            <svg class="ico-off hidden" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 16v1a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h2m5.66 0H14a2 2 0 0 1 2 2v3.34l1 1L23 7v10"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
           </button>
 
-          <button id="btn-screen" class="dock-btn" type="button" title="Show My Desktop Screen Now">
-            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+          <button id="btn-screen" class="dock-btn" type="button" title="Toggle Continuous Screen Watch (streams your desktop live)">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
           </button>
         </div>
 
-        <!-- Quick Text / Barge-in Row (hidden in Mini mode) -->
         <form id="chat-form" class="chat-bar">
           <input id="chat-input" type="text" placeholder="Type to talk or interrupt live..." autocomplete="off" />
           <button type="submit" class="send-btn" title="Send message">
@@ -141,95 +155,236 @@
       </div>
     </section>
 
-    <!-- Right Panel: Companion Studio & Settings (visible in Expanded Studio mode) -->
+    <!-- Right Panel: 4-Tab Studio & Assistant Control Center (Expanded Studio Mode) -->
     <aside class="studio-pane" id="studio-pane">
-      <div class="studio-scroll">
-        <div class="studio-section">
-          <div class="section-head">
-            <h3>Real-Photo Companion</h3>
-            <label class="upload-pill">
-              <input id="avatar-upload" type="file" accept="image/*" hidden />
-              + Your Photo
+      <nav class="studio-tabs" role="tablist">
+        <button class="tab-btn active" data-tab="companion" type="button" role="tab">Companion</button>
+        <button class="tab-btn" data-tab="memory" type="button" role="tab">Memory &amp; Notes</button>
+        <button class="tab-btn" data-tab="transcript" type="button" role="tab">Transcript</button>
+        <button class="tab-btn" data-tab="desktop" type="button" role="tab">Desktop</button>
+      </nav>
+
+      <!-- TAB 1: COMPANION -->
+      <div class="tab-panel active" id="tab-companion">
+        <div class="studio-scroll">
+          <div class="studio-section">
+            <div class="section-head">
+              <h3>Real-Photo Companion</h3>
+              <label class="upload-pill">
+                <input id="avatar-upload" type="file" accept="image/*" hidden />
+                + Your Photo
+              </label>
+            </div>
+            <div class="advisor-grid" id="advisor-grid"></div>
+          </div>
+
+          <div class="studio-section">
+            <h3>Voice &amp; Language</h3>
+            <div class="two-col">
+              <div>
+                <label class="field-label" for="select-voice">Studio Voice</label>
+                <select id="select-voice">
+                  <option value="Fola">Fola · Warm</option>
+                  <option value="Aoede">Aoede · Calm</option>
+                  <option value="Kore">Kore · Bright</option>
+                  <option value="Leda">Leda · Soft</option>
+                  <option value="Puck">Puck · Male</option>
+                  <option value="Fenrir">Fenrir · Deep</option>
+                  <option value="Charon">Charon · Steady</option>
+                  <option value="Orus">Orus · Bold</option>
+                  <option value="Zephyr">Zephyr · Light</option>
+                </select>
+              </div>
+              <div>
+                <label class="field-label" for="select-lang">Language</label>
+                <select id="select-lang">
+                  <option value="en-US">English (Auto)</option>
+                  <option value="fa-IR">Persian · فارسی</option>
+                  <option value="es-ES">Spanish</option>
+                  <option value="fr-FR">French</option>
+                  <option value="de-DE">German</option>
+                  <option value="ar-XA">Arabic · العربية</option>
+                  <option value="zh-CN">Chinese · 中文</option>
+                  <option value="ja-JP">Japanese · 日本語</option>
+                  <option value="tr-TR">Turkish</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          <div class="studio-section">
+            <h3>Vision &amp; Voice Triggers</h3>
+            <label class="toggle-row">
+              <span>
+                <strong>Proactive "Notice Me" Vision</strong>
+                <small>Speaks up naturally when you wave or show something</small>
+              </span>
+              <input type="checkbox" id="toggle-proactive" checked />
             </label>
-          </div>
-          <div class="advisor-grid" id="advisor-grid"></div>
-        </div>
-
-        <div class="studio-section">
-          <h3>Voice &amp; Language</h3>
-          <div class="two-col">
+            <label class="toggle-row">
+              <span>
+                <strong>Push-to-Talk Mode</strong>
+                <small>Hold Space (or Ctrl+Shift+Space) instead of always-open mic</small>
+              </span>
+              <input type="checkbox" id="toggle-ptt" />
+            </label>
             <div>
-              <label class="field-label" for="select-voice">Studio Voice</label>
-              <select id="select-voice">
-                <option value="Fola">Fola · Warm</option>
-                <option value="Aoede">Aoede · Calm</option>
-                <option value="Kore">Kore · Bright</option>
-                <option value="Leda">Leda · Soft</option>
-                <option value="Puck">Puck · Male</option>
-                <option value="Fenrir">Fenrir · Deep</option>
-                <option value="Charon">Charon · Steady</option>
-                <option value="Orus">Orus · Bold</option>
-                <option value="Zephyr">Zephyr · Light</option>
-              </select>
-            </div>
-            <div>
-              <label class="field-label" for="select-lang">Language</label>
-              <select id="select-lang">
-                <option value="en-US">English (Auto)</option>
-                <option value="fa-IR">Persian · فارسی</option>
-                <option value="es-ES">Spanish</option>
-                <option value="fr-FR">French</option>
-                <option value="de-DE">German</option>
-                <option value="ar-XA">Arabic · العربية</option>
-                <option value="zh-CN">Chinese · 中文</option>
-                <option value="ja-JP">Japanese · 日本語</option>
-                <option value="tr-TR">Turkish</option>
-              </select>
+              <label class="field-label" for="input-wakeword">Wake Word (Optional — leave empty for always-listening)</label>
+              <input id="input-wakeword" type="text" placeholder="e.g., Maya or Hey Lavisto" />
             </div>
           </div>
-        </div>
 
-        <div class="studio-section">
-          <h3>Desktop Behavior</h3>
-          <label class="toggle-row">
-            <span>
-              <strong>Always on Top</strong>
-              <small>Float above all Windows apps while you work</small>
-            </span>
-            <input type="checkbox" id="toggle-topmost" checked />
-          </label>
-          <label class="toggle-row">
-            <span>
-              <strong>Auto-Connect Camera &amp; Voice</strong>
-              <small>Start seeing &amp; listening as soon as Lavisto opens</small>
-            </span>
-            <input type="checkbox" id="toggle-autoconnect" checked />
-          </label>
-          <label class="toggle-row">
-            <span>
-              <strong>Start with Windows</strong>
-              <small>Launch automatically when you sign in to Windows</small>
-            </span>
-            <input type="checkbox" id="toggle-autostart" />
-          </label>
-          <div class="hotkey-hint">
-            Global Shortcut: <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>L</kbd> hides or summons Lavisto anywhere in Windows.
-          </div>
-        </div>
-
-        <div class="studio-section">
-          <h3>Custom Personality (Optional)</h3>
-          <textarea id="custom-prompt" rows="2" placeholder="e.g., Speak in friendly Persian, remind me to sit straight, help me brainstorm ideas..."></textarea>
-        </div>
-
-        <div class="studio-section">
-          <h3>Gemini Live API Key</h3>
-          <div class="key-status-row">
-            <span id="key-status-text" class="muted">Not connected</span>
-            <button id="btn-change-key" class="btn-ghost" type="button">Change Key</button>
+          <div class="studio-section">
+            <h3>Custom Personality</h3>
+            <textarea id="custom-prompt" rows="2" placeholder="e.g., Speak in warm Persian, help me stay focused, remind me to drink water..."></textarea>
           </div>
         </div>
       </div>
+
+      <!-- TAB 2: LIVING MEMORY, REMINDERS & VOICE NOTES -->
+      <div class="tab-panel" id="tab-memory">
+        <div class="studio-scroll">
+          <div class="studio-section">
+            <div class="section-head">
+              <h3>Living Memory</h3>
+              <span class="tiny muted" id="memory-count">0 saved</span>
+            </div>
+            <form id="memory-form" class="input-row">
+              <input id="memory-input" type="text" placeholder="Add fact (e.g., My name is Ali, I build apps)..." />
+              <button class="btn-ghost" type="submit">Add</button>
+            </form>
+            <div class="item-list" id="memory-list"></div>
+          </div>
+
+          <div class="studio-section">
+            <h3>Spoken Reminders &amp; Focus Timers</h3>
+            <div class="chip-row">
+              <button class="chip-btn" type="button" data-quick-rem="Focus sprint complete! Great work." data-quick-min="25">+25m Focus</button>
+              <button class="chip-btn" type="button" data-quick-rem="Time to stretch, check your posture, and drink water." data-quick-min="60">+1h Posture</button>
+              <button class="chip-btn" type="button" data-quick-rem="Quick 5-minute check-in reminder." data-quick-min="5">+5m Quick</button>
+            </div>
+            <form id="reminder-form" class="input-row">
+              <input id="reminder-msg" type="text" placeholder="Reminder text..." />
+              <input id="reminder-min" type="number" min="0.5" step="0.5" value="15" style="width:66px;flex:none;" title="Minutes" />
+              <button class="btn-ghost" type="submit">Set</button>
+            </form>
+            <div class="item-list" id="reminder-list"></div>
+          </div>
+
+          <div class="studio-section">
+            <div class="section-head">
+              <h3>Voice Notes &amp; Tasks</h3>
+              <button id="btn-open-notes-folder" class="upload-pill" type="button">Open Folder</button>
+            </div>
+            <div class="item-list" id="notes-list"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB 3: FULL CONVERSATION TRANSCRIPT -->
+      <div class="tab-panel" id="tab-transcript">
+        <div class="transcript-toolbar">
+          <button id="btn-copy-transcript" class="btn-ghost" type="button">Copy All</button>
+          <button id="btn-save-transcript" class="btn-ghost" type="button">Save to Notes</button>
+          <button id="btn-clear-transcript" class="btn-ghost" type="button">Clear</button>
+        </div>
+        <div class="studio-scroll transcript-list" id="transcript-list">
+          <div class="empty-state">Your live conversation transcript will appear here.</div>
+        </div>
+      </div>
+
+      <!-- TAB 4: DESKTOP, DEVICES & UPDATES -->
+      <div class="tab-panel" id="tab-desktop">
+        <div class="studio-scroll">
+          <div class="studio-section">
+            <h3>Floating Window</h3>
+            <label class="toggle-row">
+              <span>
+                <strong>Always on Top</strong>
+                <small>Float above all Windows apps while you work</small>
+              </span>
+              <input type="checkbox" id="toggle-topmost" checked />
+            </label>
+            <label class="toggle-row">
+              <span>
+                <strong>Borderless Floating Mode</strong>
+                <small>Hide Windows titlebar in Floating &amp; Mini modes</small>
+              </span>
+              <input type="checkbox" id="toggle-frameless" checked />
+            </label>
+            <div class="slider-row">
+              <div class="section-head">
+                <label class="field-label" for="slider-opacity">Window Opacity</label>
+                <span class="tiny muted" id="opacity-val">100%</span>
+              </div>
+              <input id="slider-opacity" type="range" min="50" max="100" value="100" />
+            </div>
+          </div>
+
+          <div class="studio-section">
+            <h3>Smart Automation</h3>
+            <label class="toggle-row">
+              <span>
+                <strong>Auto-Mute in Meetings</strong>
+                <small>Mutes Lavisto during Zoom, Teams, Meet &amp; Discord calls</small>
+              </span>
+              <input type="checkbox" id="toggle-automute" checked />
+            </label>
+            <label class="toggle-row">
+              <span>
+                <strong>Auto-Connect Camera &amp; Voice</strong>
+                <small>Start seeing &amp; listening as soon as Lavisto opens</small>
+              </span>
+              <input type="checkbox" id="toggle-autoconnect" checked />
+            </label>
+            <label class="toggle-row">
+              <span>
+                <strong>Start with Windows</strong>
+                <small>Launch automatically when you sign in to Windows</small>
+              </span>
+              <input type="checkbox" id="toggle-autostart" />
+            </label>
+            <div class="hotkey-hint">
+              Shortcuts: <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>L</kbd> Show/Hide · <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Space</kbd> Mic
+            </div>
+          </div>
+
+          <div class="studio-section">
+            <h3>Camera, Mic &amp; Speaker</h3>
+            <div>
+              <label class="field-label" for="select-cam-device">Webcam</label>
+              <select id="select-cam-device"><option value="">Default Webcam</option></select>
+            </div>
+            <div>
+              <label class="field-label" for="select-mic-device">Microphone</label>
+              <select id="select-mic-device"><option value="">Default Microphone</option></select>
+            </div>
+            <div>
+              <label class="field-label" for="select-spk-device">Speaker / Headphones</label>
+              <select id="select-spk-device"><option value="">Default Output</option></select>
+            </div>
+          </div>
+
+          <div class="studio-section">
+            <h3>Approved Custom Apps (Optional)</h3>
+            <input id="input-custom-apps" type="text" placeholder="e.g., notion, photoshop, telegram" />
+            <p class="tiny muted">Built-in safe apps: Chrome, Edge, VS Code, Spotify, Word, Excel, Discord, Notepad, Calc, Explorer.</p>
+          </div>
+
+          <div class="studio-section">
+            <h3>API Key &amp; Updates</h3>
+            <div class="key-status-row">
+              <span id="key-status-text" class="muted">Not connected</span>
+              <button id="btn-change-key" class="btn-ghost" type="button">Change Key</button>
+            </div>
+            <div class="key-status-row">
+              <span id="version-text" class="muted">Lavisto Desktop Agent v2.0.0</span>
+              <button id="btn-check-update" class="btn-ghost" type="button">Check Updates</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
       <div class="studio-footer">
         <button id="btn-save-settings" class="btn-primary full-width" type="button">Apply &amp; Reconnect Live</button>
       </div>
