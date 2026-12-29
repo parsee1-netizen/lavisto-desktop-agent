@@ -1,0 +1,3 @@
+938fc59228ed69b78aefbb1943949acbba305347b030d4fcc8db13e809da6d0d  Lavisto-Agent-Setup.msi
+1828bc56f1794d8ee337bce890ae81211e89379019d40a3718c5dabdad144541  Lavisto-Agent-Setup.exe
+ce1f1dbf694c967b8b9a37e54582bc9a1c7bf44be28d18ec6af665328a2bc350  LavistoAgent.exe

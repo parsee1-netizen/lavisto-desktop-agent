@@ -115,6 +115,7 @@ const (
 	hotkeyCopilotC  = 3 // Win+C
 	hotkeyCopilotHw = 4 // Win+Shift+F23 (Copilot hardware key)
 	hotkeySnip      = 5 // Ctrl+Shift+S (Snip-to-Ask Region Capture)
+	hotkeyPrivacy   = 6 // Ctrl+Shift+P (Instant Privacy Kill-Switch)
 
 	vkVolumeMute     = 0xAD
 	vkVolumeDown     = 0xAE
@@ -721,6 +722,10 @@ func wndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 				if h.chromium != nil {
 					h.chromium.Eval(`window.__lavistoGlobalSnipHotkey && window.__lavistoGlobalSnipHotkey()`)
 				}
+			case hotkeyPrivacy:
+				if h.chromium != nil {
+					h.chromium.Eval(`window.__lavistoGlobalPrivacyHotkey && window.__lavistoGlobalPrivacyHotkey()`)
+				}
 			}
 			return 0
 		case wmTrayCallback:
@@ -784,6 +789,7 @@ func wndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 			procUnregisterHotKey.Call(hwnd, hotkeyCopilotC)
 			procUnregisterHotKey.Call(hwnd, hotkeyCopilotHw)
 			procUnregisterHotKey.Call(hwnd, hotkeySnip)
+			procUnregisterHotKey.Call(hwnd, hotkeyPrivacy)
 			h.UpdateSubtitleOverlay(false, "", "")
 			h.ClearCanvasGuide()
 			h.removeTrayIcon()
@@ -874,6 +880,7 @@ func (h *WindowsHost) Run(appURL string) {
 	procRegisterHotKey.Call(hwnd, hotkeyToggle, modControl|modShift|modNoRepeat, uintptr('L'))
 	procRegisterHotKey.Call(hwnd, hotkeyMic, modControl|modShift|modNoRepeat, vkSpace)
 	procRegisterHotKey.Call(hwnd, hotkeySnip, modControl|modShift|modNoRepeat, uintptr('S'))
+	procRegisterHotKey.Call(hwnd, hotkeyPrivacy, modControl|modShift|modNoRepeat, uintptr('P'))
 	if h.replaceCopilot {
 		h.registerCopilotHotkeys()
 	}

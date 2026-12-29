@@ -21,6 +21,8 @@ type dataBlob struct {
 	pbData *byte
 }
 
+func setSecretKeyDir(_ string) {}
+
 // protectSecret encrypts sensitive data using Windows DPAPI tied to the current Windows user account.
 func protectSecret(plain string) (string, error) {
 	if plain == "" {

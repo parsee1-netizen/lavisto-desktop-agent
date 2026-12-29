@@ -1401,3 +1401,49 @@ kbd {
   padding: 3px 8px;
   font-size: 10.5px;
 }
+
+/* v2.7.0 Privacy Controls & Usage Dashboard */
+.icon-btn.privacy-on {
+  background: rgba(239, 68, 68, 0.25);
+  border-color: rgba(239, 68, 68, 0.7);
+  color: #fca5a5;
+}
+.privacy-box {
+  background: linear-gradient(180deg, rgba(239, 68, 68, 0.08), rgba(16, 20, 32, 0.55));
+  border: 1px solid rgba(239, 68, 68, 0.25);
+  border-radius: 12px;
+  padding: 10px;
+}
+.usage-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  margin-top: 6px;
+}
+.usage-stat {
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 9px;
+  padding: 7px 6px;
+  text-align: center;
+}
+.usage-stat strong {
+  display: block;
+  font-size: 13.5px;
+  color: #f8fafc;
+}
+.usage-stat span {
+  display: block;
+  font-size: 9.5px;
+  color: #94a3b8;
+  margin-top: 2px;
+}
+.plan-pill {
+  font-size: 10px;
+  font-weight: 600;
+  color: #fcd34d;
+  background: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  border-radius: 999px;
+  padding: 2px 8px;
+}

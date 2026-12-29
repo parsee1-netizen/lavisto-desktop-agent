@@ -1,5 +1,7 @@
 import { GoogleGenAI, InteractionWebRTCTransport } from "@google/genai";
 
+const SESSION_TOKEN = document.querySelector('meta[name="lavisto-token"]')?.content || "";
+
 const els = {
   remoteAudio: document.getElementById("remote-audio"),
   localVideo: document.getElementById("local-video"),
@@ -16,6 +18,7 @@ const els = {
   statusBadge: document.getElementById("status-badge"),
   statusText: document.getElementById("status-text"),
 
+  badgePrivacy: document.getElementById("badge-privacy"),
   badgeLearning: document.getElementById("badge-learning"),
   badgeCoachApp: document.getElementById("badge-coach-app"),
   badgeClearGuide: document.getElementById("badge-clear-guide"),
@@ -41,6 +44,7 @@ const els = {
   btnClipClose: document.getElementById("btn-clip-close"),
 
   dragHandle: document.getElementById("drag-handle"),
+  btnPrivacyPause: document.getElementById("btn-privacy-pause"),
   btnPin: document.getElementById("btn-pin"),
   btnMini: document.getElementById("btn-mode-mini"),
   btnFloating: document.getElementById("btn-mode-floating"),
@@ -115,7 +119,14 @@ const els = {
   btnSaveTranscript: document.getElementById("btn-save-transcript"),
   btnClearTranscript: document.getElementById("btn-clear-transcript"),
 
-  // Studio Tab 4: Desktop, Copilot Takeover, Subtitles, Audio, Wellness, Devices & Updates
+  // Studio Tab 4: Privacy, Desktop, Copilot, Subtitles, Audio, Wellness, Usage, Devices & Updates
+  privacyStatusPill: document.getElementById("privacy-status-pill"),
+  btnPrivacyStudio: document.getElementById("btn-privacy-studio"),
+  toggleAllowCam: document.getElementById("toggle-allow-cam"),
+  toggleAllowMic: document.getElementById("toggle-allow-mic"),
+  toggleAllowScreen: document.getElementById("toggle-allow-screen"),
+  toggleAllowClipboard: document.getElementById("toggle-allow-clipboard"),
+  toggleSensitiveMask: document.getElementById("toggle-sensitive-mask"),
   toggleCopilotTakeover: document.getElementById("toggle-copilot-takeover"),
   copilotStatusPill: document.getElementById("copilot-status-pill"),
   btnDockCopilot: document.getElementById("btn-dock-copilot"),
@@ -134,6 +145,15 @@ const els = {
   toggleAutoMute: document.getElementById("toggle-automute"),
   toggleAutoConnect: document.getElementById("toggle-autoconnect"),
   toggleAutoStart: document.getElementById("toggle-autostart"),
+  planBadge: document.getElementById("plan-badge"),
+  statLiveMins: document.getElementById("stat-live-mins"),
+  statAiHealth: document.getElementById("stat-ai-health"),
+  statEstCost: document.getElementById("stat-est-cost"),
+  btnExportUsageCsv: document.getElementById("btn-export-usage-csv"),
+  btnExportUsageJson: document.getElementById("btn-export-usage-json"),
+  btnResetLicense: document.getElementById("btn-reset-license"),
+  licenseKeyInput: document.getElementById("license-key-input"),
+  btnActivateLicense: document.getElementById("btn-activate-license"),
   selectCamDevice: document.getElementById("select-cam-device"),
   selectMicDevice: document.getElementById("select-mic-device"),
   selectSpkDevice: document.getElementById("select-spk-device"),
@@ -155,7 +175,7 @@ const els = {
 
 const state = {
   config: null,
-  version: "2.6.0",
+  version: "2.7.0",
   advisors: [],
   hasApiKey: false,
   maskedKey: "",
@@ -172,6 +192,8 @@ const state = {
   learningSaving: false,
   meetingMuted: false,
   meetingApp: "",
+  sensitiveActive: false,
+  sensitiveApp: "",
   pttHeld: false,
   mediaStream: null,
   session: null,
@@ -180,6 +202,8 @@ const state = {
   authToken: null,
   shouldStayLive: false,
   latestDownloadUrl: "",
+  latestVersion: "",
+  latestSha256: "",
   droppedFile: null,
   currentArt: null,
 
@@ -215,6 +239,7 @@ const state = {
   reconnectTimer: null,
   clipHideTimer: null,
   wellnessTimer: null,
+  usageHeartbeatTimer: null,
   reconnectAttempt: 0,
   coachedApps: new Set(),
   activeCoachApp: null, // { key, label, isPaint }
@@ -222,9 +247,16 @@ const state = {
 };
 
 async function api(path, opts = {}) {
+  const headers = {
+    "Content-Type": "application/json",
+    ...(opts.headers || {}),
+  };
+  if (SESSION_TOKEN) {
+    headers["X-Lavisto-Token"] = SESSION_TOKEN;
+  }
   const res = await fetch(path, {
-    headers: { "Content-Type": "application/json" },
     ...opts,
+    headers,
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
@@ -267,6 +299,7 @@ function syncModeUI(mode) {
 window.__lavistoSyncMode = syncModeUI;
 
 function computeEffectiveMicOn() {
+  if (state.config?.privacyPaused || state.config?.allowMicrophone === false) return false;
   if (!state.micEnabled) return false;
   if (state.meetingMuted) return false;
   if (state.config?.pushToTalk && !state.pttHeld) return false;
@@ -830,7 +863,7 @@ async function ensureLocalMedia(forceRebuild = false) {
   }
 
   let videoConstraint = false;
-  if (state.camEnabled) {
+  if (state.camEnabled && !state.config?.privacyPaused && state.config?.allowCamera !== false) {
     videoConstraint = { width: { ideal: 640 }, height: { ideal: 360 }, frameRate: { ideal: 1, max: 5 } };
     if (state.config?.cameraDeviceId) {
       videoConstraint.deviceId = { ideal: state.config.cameraDeviceId };
@@ -901,7 +934,10 @@ function startSystemAudioLoop() {
 
   (async () => {
     try {
-      const res = await fetch("/api/desktop/system-audio", { signal: ctrl.signal });
+      const res = await fetch("/api/desktop/system-audio", {
+        signal: ctrl.signal,
+        headers: SESSION_TOKEN ? { "X-Lavisto-Token": SESSION_TOKEN } : {},
+      });
       if (!res.ok || !res.body) return;
       const reader = res.body.getReader();
       let leftover = null;
@@ -1663,9 +1699,132 @@ function syncWellnessTimer() {
   }, mins * 60000);
 }
 
+// =========================================================================
+// P0 Privacy Kill-Switch & Sensor Controls + P2 Usage & Subscription UI
+// =========================================================================
+function releaseAllHardwareMedia() {
+  stopSystemAudioLoop();
+  if (state.mediaStream) {
+    for (const t of state.mediaStream.getTracks()) {
+      try { t.stop(); } catch {}
+    }
+    state.mediaStream = null;
+  }
+  if (els.localVideo) {
+    els.localVideo.srcObject = null;
+  }
+  updateMediaButtons();
+}
+
+function updatePrivacyUI() {
+  const paused = !!state.config?.privacyPaused;
+  els.btnPrivacyPause?.classList.toggle("privacy-on", paused);
+  if (els.privacyStatusPill) {
+    if (paused) {
+      els.privacyStatusPill.textContent = "Privacy Paused (All Sensors Off)";
+      els.privacyStatusPill.style.color = "#fca5a5";
+    } else if (state.sensitiveActive) {
+      els.privacyStatusPill.textContent = `Masked · ${state.sensitiveApp}`;
+      els.privacyStatusPill.style.color = "#fcd34d";
+    } else {
+      els.privacyStatusPill.textContent = "Sensors Active";
+      els.privacyStatusPill.style.color = "#6ee7b7";
+    }
+  }
+  if (els.btnPrivacyStudio) {
+    els.btnPrivacyStudio.textContent = paused
+      ? "Resume Sensors (Ctrl+Shift+P)"
+      : "Pause All Sensors (Ctrl+Shift+P)";
+  }
+  if (els.badgePrivacy) {
+    if (paused) {
+      els.badgePrivacy.textContent = "PRIVACY PAUSED · SENSORS OFF";
+      els.badgePrivacy.classList.remove("hidden");
+    } else if (state.sensitiveActive) {
+      els.badgePrivacy.textContent = `AUTO-MASKED · ${(state.sensitiveApp || "SENSITIVE").toUpperCase()}`;
+      els.badgePrivacy.classList.remove("hidden");
+    } else {
+      els.badgePrivacy.classList.add("hidden");
+    }
+  }
+}
+
+async function setPrivacyPaused(paused) {
+  const next = !!paused;
+  try {
+    const res = await api("/api/privacy", { method: "POST", body: JSON.stringify({ privacyPaused: next }) });
+    if (res.config) state.config = res.config;
+    if (next) {
+      state.screenWatch = false;
+      els.clipboardPillBar?.classList.add("hidden");
+      await stopLiveSession();
+      releaseAllHardwareMedia();
+      setStatus("idle", "Privacy Paused");
+      showToolToast("Privacy Pause ON — Camera LED, Mic, Screen & Clipboard OFF");
+    } else {
+      showToolToast("Privacy Pause OFF — tap Go Live anytime");
+    }
+    updatePrivacyUI();
+    updateMediaButtons();
+  } catch (err) {
+    showError(err.message);
+  }
+}
+window.__lavistoGlobalPrivacyHotkey = () => {
+  setPrivacyPaused(!state.config?.privacyPaused);
+};
+
+async function loadUsageUI() {
+  try {
+    const res = await api("/api/usage");
+    const u = res.usage;
+    if (!u) return;
+    if (els.planBadge) {
+      els.planBadge.textContent = u.plan?.displayName || "BYOK · Unlimited";
+    }
+    if (els.statLiveMins) {
+      const m = Number(u.month?.liveMinutes || 0);
+      els.statLiveMins.textContent = m >= 60 ? `${(m / 60).toFixed(1)}h` : `${Math.round(m)}m`;
+    }
+    if (els.statAiHealth) {
+      els.statAiHealth.textContent = `${Math.round(Number(u.aiSuccessRate ?? 100))}%`;
+    }
+    if (els.statEstCost) {
+      els.statEstCost.textContent = `$${Number(u.month?.estimatedCostUsd || 0).toFixed(2)}`;
+    }
+  } catch {}
+}
+
+async function exportUsageFile(format = "csv") {
+  try {
+    const res = await fetch(`/api/usage/export?format=${encodeURIComponent(format)}`, {
+      headers: SESSION_TOKEN ? { "X-Lavisto-Token": SESSION_TOKEN } : {},
+    });
+    if (!res.ok) throw new Error(`Export failed (${res.status})`);
+    const text = await res.text();
+    const blob = new Blob([text], { type: format === "csv" ? "text/csv" : "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = format === "csv" ? "lavisto-usage-metrics.csv" : "lavisto-usage-metrics.json";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    showToolToast(`Exported lavisto-usage-metrics.${format}`);
+  } catch (err) {
+    showError(err.message);
+  }
+}
+
 async function pollDesktopStatus() {
   try {
     const st = await api("/api/desktop/status");
+
+    // 0. Sync sensitive window auto-mask & privacy badges
+    state.sensitiveActive = !!st.sensitiveActive;
+    state.sensitiveApp = st.sensitiveApp || "";
+    updatePrivacyUI();
 
     // 1. Update Follow-Me Learning & Replay status badges live
     if (st.learnStatus) {
@@ -1673,7 +1832,7 @@ async function pollDesktopStatus() {
     }
 
     // 1b. Smart Clipboard Action Pills
-    if (st.clipboardChanged && st.clipboardPreview && state.config?.smartClipboard !== false) {
+    if (st.clipboardChanged && st.clipboardPreview && state.config?.smartClipboard !== false && !state.config?.privacyPaused) {
       showSmartClipboardBar(st.clipboardPreview);
     }
 
@@ -1959,6 +2118,10 @@ document.addEventListener("visibilitychange", () => {
 
 async function startLiveSession(forceMediaRebuild = false) {
   if (state.isConnecting || state.isLive) return;
+  if (state.config?.privacyPaused) {
+    showToolToast("Privacy Pause is ON — click the Shield icon (or Ctrl+Shift+P) to resume sensors first.");
+    return;
+  }
   if (!state.hasApiKey) {
     els.setupModal.classList.remove("hidden");
     return;
@@ -2078,9 +2241,14 @@ async function connectWebRTC(interactionId, authToken, mediaStream) {
         } else if (ev.event_type === "function_call") {
           handleFunctionCall(ev).catch((e) => console.warn("Tool error:", e));
         } else if (ev.event_type === "interaction.requires_reconnection") {
-          showToolToast("Refreshing live connection...");
+          showToolToast("Refreshing live session token...");
           try { await session.detach(); } catch {}
-          if (state.shouldStayLive && state.mediaStream) {
+          if (state.shouldStayLive && state.mediaStream && !state.config?.privacyPaused) {
+            try {
+              const fresh = await api("/api/live/session", { method: "POST" });
+              state.interactionId = fresh.interactionId;
+              state.authToken = fresh.authToken;
+            } catch {}
             await connectWebRTC(state.interactionId, state.authToken, state.mediaStream);
           }
           return;
@@ -2099,16 +2267,28 @@ async function connectWebRTC(interactionId, authToken, mediaStream) {
         stopSystemAudioLoop();
         clearInterval(state.screenWatchTimer);
         state.screenWatchTimer = null;
+        clearInterval(state.usageHeartbeatTimer);
+        state.usageHeartbeatTimer = null;
         updateLiveButton();
-        if (state.shouldStayLive) {
+        if (state.shouldStayLive && !state.config?.privacyPaused) {
           scheduleAutoReconnect("Reconnecting live companion...");
         } else {
-          setStatus("idle", "Paused");
+          setStatus("idle", state.config?.privacyPaused ? "Privacy Paused" : "Paused");
         }
         renderCaptions();
       }
     }
   })();
+
+  // P2: Track live session duration every 60 seconds for usage dashboard
+  clearInterval(state.usageHeartbeatTimer);
+  state.usageHeartbeatTimer = setInterval(() => {
+    if (state.isLive && !state.config?.privacyPaused) {
+      api("/api/usage/heartbeat", { method: "POST", body: JSON.stringify({ minutes: 1 }) })
+        .then(() => loadUsageUI())
+        .catch(() => {});
+    }
+  }, 60000);
 }
 
 async function stopLiveSession() {
@@ -2117,13 +2297,15 @@ async function stopLiveSession() {
   stopSystemAudioLoop();
   clearInterval(state.screenWatchTimer);
   state.screenWatchTimer = null;
+  clearInterval(state.usageHeartbeatTimer);
+  state.usageHeartbeatTimer = null;
   const sess = state.session;
   state.session = null;
   state.transport = null;
   state.isLive = false;
   state.isConnecting = false;
   updateLiveButton();
-  setStatus("idle", "Ready");
+  setStatus("idle", state.config?.privacyPaused ? "Privacy Paused" : "Ready");
   if (state.config?.subtitleOverlay) {
     state.lastSubtitleSent = "";
     api("/api/desktop/subtitle", { method: "POST", body: JSON.stringify({ enabled: false, speaker: "", text: "" }) }).catch(() => {});
@@ -2132,12 +2314,17 @@ async function stopLiveSession() {
     try { await sess.complete(); } catch { try { await sess.detach(); } catch {} }
   }
   renderCaptions();
+  loadUsageUI();
 }
 
 // =========================================================================
 // Controls, Hotkeys, Push-to-Talk & Auto-Updater
 // =========================================================================
 async function toggleMic() {
+  if (state.config?.privacyPaused || state.config?.allowMicrophone === false) {
+    showToolToast("Microphone blocked by Privacy Controls (Studio → Desktop)");
+    return;
+  }
   state.micEnabled = !state.micEnabled;
   applyEffectiveMicState();
   api("/api/config", { method: "POST", body: JSON.stringify({ micEnabled: state.micEnabled }) }).catch(() => {});
@@ -2149,18 +2336,39 @@ window.__lavistoGlobalMicHotkey = () => {
 };
 
 async function toggleCamera() {
+  if (state.config?.privacyPaused || state.config?.allowCamera === false) {
+    showToolToast("Camera blocked by Privacy Controls (Studio → Desktop)");
+    return;
+  }
   state.camEnabled = !state.camEnabled;
-  if (state.mediaStream) {
-    for (const t of state.mediaStream.getVideoTracks()) t.enabled = state.camEnabled;
-  }
-  if (state.transport) {
-    try { state.transport.setVideoEnabled(state.camEnabled); } catch {}
-  }
-  updateMediaButtons();
   api("/api/config", { method: "POST", body: JSON.stringify({ cameraEnabled: state.camEnabled }) }).catch(() => {});
+  if (!state.camEnabled) {
+    // P0 Privacy: actually STOP hardware video tracks so the webcam LED turns OFF!
+    if (state.mediaStream) {
+      for (const t of state.mediaStream.getVideoTracks()) {
+        try { t.stop(); state.mediaStream.removeTrack(t); } catch {}
+      }
+    }
+    if (state.transport) {
+      try { state.transport.setVideoEnabled(false); } catch {}
+    }
+    updateMediaButtons();
+    showToolToast("Camera hardware released (LED off)");
+  } else {
+    updateMediaButtons();
+    if (state.isLive) {
+      showToolToast("Turning webcam back on...");
+      await stopLiveSession();
+      await startLiveSession(true);
+    }
+  }
 }
 
 async function toggleScreenWatch() {
+  if (state.config?.privacyPaused || state.config?.allowScreenCapture === false) {
+    showToolToast("Screen capture blocked by Privacy Controls (Studio → Desktop)");
+    return;
+  }
   state.screenWatch = !state.screenWatch;
   api("/api/config", { method: "POST", body: JSON.stringify({ continuousScreenWatch: state.screenWatch }) }).catch(() => {});
   if (state.screenWatch) {
@@ -2687,6 +2895,73 @@ els.btnWellnessNow?.addEventListener("click", () => {
   triggerWellnessCheck(true).catch((err) => showError(err.message));
 });
 
+// P0 Privacy Controls & P2 Usage/Subscription Event Listeners
+els.btnPrivacyPause?.addEventListener("click", () => setPrivacyPaused(!state.config?.privacyPaused));
+els.btnPrivacyStudio?.addEventListener("click", () => setPrivacyPaused(!state.config?.privacyPaused));
+els.badgePrivacy?.addEventListener("click", () => {
+  if (state.config?.privacyPaused) setPrivacyPaused(false);
+});
+
+async function patchPrivacyToggle(key, checked, label) {
+  try {
+    const res = await api("/api/privacy", { method: "POST", body: JSON.stringify({ [key]: checked }) });
+    if (res.config) state.config = res.config;
+    if (key === "allowCamera" && !checked) {
+      state.camEnabled = false;
+      if (state.mediaStream) {
+        for (const t of state.mediaStream.getVideoTracks()) {
+          try { t.stop(); state.mediaStream.removeTrack(t); } catch {}
+        }
+      }
+    } else if (key === "allowMicrophone") {
+      applyEffectiveMicState();
+    } else if (key === "allowScreenCapture" && !checked) {
+      state.screenWatch = false;
+      syncScreenWatchLoop();
+    } else if (key === "allowClipboard" && !checked) {
+      els.clipboardPillBar?.classList.add("hidden");
+    }
+    updatePrivacyUI();
+    updateMediaButtons();
+    showToolToast(`${label} ${checked ? "allowed" : "blocked"}`);
+  } catch (err) {
+    showError(err.message);
+  }
+}
+
+els.toggleAllowCam?.addEventListener("change", () => patchPrivacyToggle("allowCamera", els.toggleAllowCam.checked, "Camera hardware"));
+els.toggleAllowMic?.addEventListener("change", () => patchPrivacyToggle("allowMicrophone", els.toggleAllowMic.checked, "Microphone hardware"));
+els.toggleAllowScreen?.addEventListener("change", () => patchPrivacyToggle("allowScreenCapture", els.toggleAllowScreen.checked, "Screen capture"));
+els.toggleAllowClipboard?.addEventListener("change", () => patchPrivacyToggle("allowClipboard", els.toggleAllowClipboard.checked, "Clipboard reading"));
+els.toggleSensitiveMask?.addEventListener("change", () => patchPrivacyToggle("sensitiveWindowMask", els.toggleSensitiveMask.checked, "Sensitive window auto-mask"));
+
+els.btnExportUsageCsv?.addEventListener("click", () => exportUsageFile("csv"));
+els.btnExportUsageJson?.addEventListener("click", () => exportUsageFile("json"));
+els.btnActivateLicense?.addEventListener("click", async () => {
+  const licenseKey = (els.licenseKeyInput?.value || "").trim();
+  if (!licenseKey) {
+    showError("Please paste your Lavisto license key (e.g. LAVISTO-PRO-...).");
+    return;
+  }
+  try {
+    const res = await api("/api/subscription/activate", { method: "POST", body: JSON.stringify({ licenseKey }) });
+    if (els.licenseKeyInput) els.licenseKeyInput.value = "";
+    showToolToast(`Activated ${res.plan?.displayName || "Plan"}!`);
+    loadUsageUI();
+  } catch (err) {
+    showError(err.message);
+  }
+});
+els.btnResetLicense?.addEventListener("click", async () => {
+  try {
+    await api("/api/subscription/reset", { method: "POST" });
+    showToolToast("Switched back to BYOK (Own Gemini Key · Unlimited)");
+    loadUsageUI();
+  } catch (err) {
+    showError(err.message);
+  }
+});
+
 // Studio tabs switching
 for (const btn of document.querySelectorAll(".tab-btn")) {
   btn.addEventListener("click", () => {
@@ -2701,6 +2976,7 @@ for (const btn of document.querySelectorAll(".tab-btn")) {
       loadNotesUI();
     } else if (target === "desktop") {
       refreshMediaDevices();
+      loadUsageUI();
     }
   });
 }
@@ -2827,6 +3103,11 @@ els.btnSaveSettings.addEventListener("click", async () => {
       translateTargetLang: els.selectTranslateLang ? els.selectTranslateLang.value : "",
       wellnessCoach: els.toggleWellness ? els.toggleWellness.checked : false,
       systemAudioEnabled: els.toggleSysAudio ? els.toggleSysAudio.checked : false,
+      allowCamera: els.toggleAllowCam ? els.toggleAllowCam.checked : true,
+      allowMicrophone: els.toggleAllowMic ? els.toggleAllowMic.checked : true,
+      allowScreenCapture: els.toggleAllowScreen ? els.toggleAllowScreen.checked : true,
+      allowClipboard: els.toggleAllowClipboard ? els.toggleAllowClipboard.checked : true,
+      sensitiveWindowMask: els.toggleSensitiveMask ? els.toggleSensitiveMask.checked : true,
       cameraDeviceId: els.selectCamDevice.value,
       micDeviceId: els.selectMicDevice.value,
       speakerDeviceId: els.selectSpkDevice.value,
@@ -2835,12 +3116,13 @@ els.btnSaveSettings.addEventListener("click", async () => {
     const res = await api("/api/config", { method: "POST", body: JSON.stringify(updated) });
     state.config = res.config;
     state.sysAudioEnabled = !!res.config.systemAudioEnabled;
+    updatePrivacyUI();
     updateMediaButtons();
     syncWellnessTimer();
     await applySpeakerDevice();
     showToolToast("Settings applied!");
     const devicesChanged = prevCam !== updated.cameraDeviceId || prevMic !== updated.micDeviceId;
-    if (state.isLive) {
+    if (state.isLive && !state.config.privacyPaused) {
       await stopLiveSession();
       await startLiveSession(devicesChanged);
     }
@@ -2849,13 +3131,15 @@ els.btnSaveSettings.addEventListener("click", async () => {
   }
 });
 
-// 1-Click Auto-Update check
+// 1-Click Verified Auto-Update check (HTTPS-pinned + SHA-256 checksum check)
 async function checkUpdates(silent = true) {
   try {
     const info = await api("/api/update/check");
     state.latestDownloadUrl = info.downloadUrl || "";
+    state.latestVersion = info.latestVersion || "";
+    state.latestSha256 = info.sha256 || "";
     if (info.updateAvailable) {
-      els.updateBannerText.textContent = `Lavisto v${info.latestVersion} is ready!`;
+      els.updateBannerText.textContent = `Lavisto v${info.latestVersion} is ready${info.sha256 ? " (SHA-256 verified)" : ""}!`;
       els.updateBanner.classList.remove("hidden");
     } else if (!silent) {
       showToolToast(`You're on the latest version (v${info.currentVersion})`);
@@ -2866,11 +3150,27 @@ async function checkUpdates(silent = true) {
 }
 
 els.btnCheckUpdate.addEventListener("click", () => checkUpdates(false));
-els.btnDownloadUpdate.addEventListener("click", () => {
+els.btnDownloadUpdate.addEventListener("click", async () => {
   if (!state.latestDownloadUrl) return;
-  api("/api/desktop/open", { method: "POST", body: JSON.stringify({ target: state.latestDownloadUrl }) }).catch(() => {
-    window.open(state.latestDownloadUrl, "_blank");
-  });
+  els.btnDownloadUpdate.disabled = true;
+  els.btnDownloadUpdate.textContent = "Verifying...";
+  try {
+    const dl = await api("/api/update/verify-download", {
+      method: "POST",
+      body: JSON.stringify({
+        downloadUrl: state.latestDownloadUrl,
+        sha256: state.latestSha256,
+        version: state.latestVersion,
+      }),
+    });
+    showToolToast(dl.verified ? `SHA-256 verified! Saved to Downloads` : `Update downloaded to Downloads`);
+    await api("/api/desktop/open", { method: "POST", body: JSON.stringify({ target: "downloads" }) }).catch(() => {});
+  } catch (err) {
+    showError(err.message);
+  } finally {
+    els.btnDownloadUpdate.disabled = false;
+    els.btnDownloadUpdate.textContent = "Verify & Update";
+  }
 });
 
 // API key modal
@@ -2923,13 +3223,13 @@ async function boot() {
   try {
     const data = await api("/api/config");
     state.config = data.config;
-    state.version = data.version || "2.6.0";
+    state.version = data.version || "2.7.0";
     state.advisors = data.advisors || [];
     state.hasApiKey = !!data.hasApiKey;
     state.maskedKey = data.maskedKey || "";
-    state.micEnabled = data.config.micEnabled !== false;
-    state.camEnabled = data.config.cameraEnabled !== false;
-    state.screenWatch = !!data.config.continuousScreenWatch;
+    state.micEnabled = data.config.micEnabled !== false && data.config.allowMicrophone !== false;
+    state.camEnabled = data.config.cameraEnabled !== false && data.config.allowCamera !== false;
+    state.screenWatch = !!data.config.continuousScreenWatch && data.config.allowScreenCapture !== false && !data.config.privacyPaused;
     state.sysAudioEnabled = !!data.config.systemAudioEnabled;
 
     els.selectVoice.value = data.config.voice || "Fola";
@@ -2953,6 +3253,11 @@ async function boot() {
     if (els.toggleSysAudio) els.toggleSysAudio.checked = !!data.config.systemAudioEnabled;
     if (els.toggleSmartClipboard) els.toggleSmartClipboard.checked = data.config.smartClipboard !== false;
     if (els.toggleWellness) els.toggleWellness.checked = !!data.config.wellnessCoach;
+    if (els.toggleAllowCam) els.toggleAllowCam.checked = data.config.allowCamera !== false;
+    if (els.toggleAllowMic) els.toggleAllowMic.checked = data.config.allowMicrophone !== false;
+    if (els.toggleAllowScreen) els.toggleAllowScreen.checked = data.config.allowScreenCapture !== false;
+    if (els.toggleAllowClipboard) els.toggleAllowClipboard.checked = data.config.allowClipboard !== false;
+    if (els.toggleSensitiveMask) els.toggleSensitiveMask.checked = data.config.sensitiveWindowMask !== false;
     api("/api/desktop/copilot").then(updateCopilotPill).catch(() => {});
     els.sliderOpacity.value = String(data.config.opacity || 100);
     els.opacityVal.textContent = `${data.config.opacity || 100}%`;
@@ -2966,6 +3271,7 @@ async function boot() {
     syncModeUI(data.config.windowMode || "floating");
     renderAdvisorCards();
     loadAvatarPortrait();
+    updatePrivacyUI();
     updateMediaButtons();
     updateLiveButton();
     renderCaptions();
@@ -2975,6 +3281,7 @@ async function boot() {
     loadMemoryUI();
     loadRemindersUI();
     loadNotesUI();
+    loadUsageUI();
     refreshMediaDevices();
     syncWellnessTimer();
 
@@ -2984,8 +3291,10 @@ async function boot() {
 
     if (!state.hasApiKey) {
       els.setupModal.classList.remove("hidden");
-    } else if (data.config.autoConnect !== false) {
+    } else if (data.config.autoConnect !== false && !data.config.privacyPaused) {
       startLiveSession();
+    } else if (data.config.privacyPaused) {
+      setStatus("idle", "Privacy Paused");
     }
   } catch (err) {
     showError("Failed to initialize Lavisto Agent: " + err.message);

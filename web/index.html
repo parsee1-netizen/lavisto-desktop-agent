@@ -60,6 +60,9 @@
     </div>
 
     <div class="window-controls">
+      <button id="btn-privacy-pause" class="icon-btn" type="button" title="Privacy Pause — Hardware Off for Cam, Mic &amp; Screen (Ctrl+Shift+P)">
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+      </button>
       <button id="btn-pin" class="icon-btn active" type="button" title="Always on Top">
         <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>
       </button>
@@ -87,7 +90,7 @@
   <!-- 1-Click Update Banner (only visible when a newer release exists on GitHub) -->
   <div id="update-banner" class="update-banner hidden">
     <span id="update-banner-text">Lavisto update available</span>
-    <button id="btn-download-update" class="update-btn" type="button">Update Now</button>
+    <button id="btn-download-update" class="update-btn" type="button">Verify &amp; Update</button>
   </div>
 
   <!-- Main Workspace -->
@@ -100,6 +103,7 @@
 
         <!-- Status Badges Top-Left -->
         <div class="live-badges" id="live-badges">
+          <button id="badge-privacy" class="mini-badge badge-red clickable-badge hidden" type="button" title="Click to resume sensors">PRIVACY PAUSED · SENSORS OFF</button>
           <span id="badge-learning" class="mini-badge badge-red hidden">FOLLOWING STEPS · 0</span>
           <button id="badge-coach-app" class="mini-badge badge-amber clickable-badge hidden" type="button" title="Click to have Lavisto teach you step-by-step right on screen"></button>
           <button id="badge-clear-guide" class="mini-badge badge-blue clickable-badge hidden" type="button" title="Clear glowing canvas tracing guide">CLEAR GUIDE &times;</button>
@@ -427,9 +431,54 @@
         </div>
       </div>
 
-      <!-- TAB 4: DESKTOP, COPILOT TAKEOVER, DEVICES & UPDATES -->
+      <!-- TAB 4: DESKTOP, PRIVACY, COPILOT TAKEOVER, USAGE, DEVICES & UPDATES -->
       <div class="tab-panel" id="tab-desktop">
         <div class="studio-scroll">
+          <div class="studio-section privacy-box">
+            <div class="section-head">
+              <h3>Camera, Mic &amp; Screen Privacy</h3>
+              <span id="privacy-status-pill" class="tiny muted">Sensors Active</span>
+            </div>
+            <div class="chip-row" style="margin-bottom:6px;">
+              <button id="btn-privacy-studio" class="chip-btn" type="button">Pause All Sensors (Ctrl+Shift+P)</button>
+            </div>
+            <label class="toggle-row">
+              <span>
+                <strong>Allow Camera Hardware</strong>
+                <small>Turning off releases webcam hardware (LED off)</small>
+              </span>
+              <input type="checkbox" id="toggle-allow-cam" checked />
+            </label>
+            <label class="toggle-row">
+              <span>
+                <strong>Allow Microphone Hardware</strong>
+                <small>Controls microphone capture for voice conversation</small>
+              </span>
+              <input type="checkbox" id="toggle-allow-mic" checked />
+            </label>
+            <label class="toggle-row">
+              <span>
+                <strong>Allow Screen Capture &amp; Vision</strong>
+                <small>Permits screenshots, Snip-to-Ask &amp; Paint Coach guides</small>
+              </span>
+              <input type="checkbox" id="toggle-allow-screen" checked />
+            </label>
+            <label class="toggle-row">
+              <span>
+                <strong>Allow Clipboard Reading</strong>
+                <small>Permits Smart Clipboard pills and clipboard tool</small>
+              </span>
+              <input type="checkbox" id="toggle-allow-clipboard" checked />
+            </label>
+            <label class="toggle-row">
+              <span>
+                <strong>Auto-Mask Password Managers &amp; Banking</strong>
+                <small>Automatically blocks screen &amp; clipboard on 1Password, Bitwarden, InPrivate &amp; banking</small>
+              </span>
+              <input type="checkbox" id="toggle-sensitive-mask" checked />
+            </label>
+          </div>
+
           <div class="studio-section copilot-box">
             <div class="section-head">
               <h3>Windows Copilot Takeover</h3>
@@ -548,7 +597,37 @@
               <input type="checkbox" id="toggle-autostart" />
             </label>
             <div class="hotkey-hint">
-              Shortcuts: <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>L</kbd> Show · <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Space</kbd> Mic · <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd> Snip
+              Shortcuts: <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>L</kbd> Show · <kbd>Space</kbd> Mic · <kbd>S</kbd> Snip · <kbd>P</kbd> Privacy
+            </div>
+          </div>
+
+          <div class="studio-section">
+            <div class="section-head">
+              <h3>Usage, AI Reliability &amp; Plan</h3>
+              <span id="plan-badge" class="plan-pill">BYOK · Unlimited</span>
+            </div>
+            <div class="usage-grid">
+              <div class="usage-stat">
+                <strong id="stat-live-mins">0m</strong>
+                <span>Live Mins (Mo)</span>
+              </div>
+              <div class="usage-stat">
+                <strong id="stat-ai-health">100%</strong>
+                <span>AI Uptime</span>
+              </div>
+              <div class="usage-stat">
+                <strong id="stat-est-cost">$0.00</strong>
+                <span>Est. API Cost</span>
+              </div>
+            </div>
+            <div class="chip-row" style="margin-top:6px;">
+              <button id="btn-export-usage-csv" class="chip-btn" type="button">Export CSV</button>
+              <button id="btn-export-usage-json" class="chip-btn" type="button">Export JSON</button>
+              <button id="btn-reset-license" class="chip-btn" type="button">Use Own Key (BYOK)</button>
+            </div>
+            <div class="input-row" style="margin-top:6px;">
+              <input id="license-key-input" type="text" placeholder="Lavisto Pro/Team License Key (LAVISTO-PRO-...)" autocomplete="off" spellcheck="false" />
+              <button id="btn-activate-license" class="btn-ghost" type="button">Activate</button>
             </div>
           </div>
 
@@ -575,13 +654,13 @@
           </div>
 
           <div class="studio-section">
-            <h3>API Key &amp; Updates</h3>
+            <h3>API Key &amp; Verified Updates</h3>
             <div class="key-status-row">
               <span id="key-status-text" class="muted">Not connected</span>
               <button id="btn-change-key" class="btn-ghost" type="button">Change Key</button>
             </div>
             <div class="key-status-row">
-              <span id="version-text" class="muted">Lavisto Desktop Agent v2.6.0</span>
+              <span id="version-text" class="muted">Lavisto Desktop Agent v2.7.0</span>
               <button id="btn-check-update" class="btn-ghost" type="button">Check Updates</button>
             </div>
           </div>

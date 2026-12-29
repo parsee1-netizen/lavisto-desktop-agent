@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"embed"
@@ -34,8 +33,12 @@ type Server struct {
 	assistant    *AssistantStore
 	workflows    *WorkflowStore
 	routines     *RoutineStore
+	usage        *UsageStore
+	ai           *AIReliabilityTracker
 	host         DesktopHost
 	http         *http.Client
+	sessionToken string
+	limiter      *RateLimiter
 	clipMu       sync.Mutex
 	lastClipHash string
 	clipInit     bool
@@ -115,15 +118,26 @@ var builtinAdvisors = []AdvisorPreset{
 	},
 }
 
-func NewServer(store *ConfigStore, assistant *AssistantStore, workflows *WorkflowStore, routines *RoutineStore, host DesktopHost) *Server {
-	return &Server{
-		store:     store,
-		assistant: assistant,
-		workflows: workflows,
-		routines:  routines,
-		host:      host,
-		http:      &http.Client{Timeout: 45 * time.Second},
+func NewServer(store *ConfigStore, assistant *AssistantStore, workflows *WorkflowStore, routines *RoutineStore, usage *UsageStore, host DesktopHost) *Server {
+	if usage == nil && store != nil {
+		usage = NewUsageStore(store.Dir())
 	}
+	return &Server{
+		store:        store,
+		assistant:    assistant,
+		workflows:    workflows,
+		routines:     routines,
+		usage:        usage,
+		ai:           globalAIReliability,
+		host:         host,
+		http:         &http.Client{Timeout: 45 * time.Second},
+		sessionToken: generateSessionToken(),
+		limiter:      NewRateLimiter(),
+	}
+}
+
+func (s *Server) SessionToken() string {
+	return s.sessionToken
 }
 
 func (s *Server) Handler() http.Handler {
@@ -144,14 +158,26 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 		if r.URL.Path == "/" || r.URL.Path == "/index.html" {
-			w.Header().Set("Cache-Control", "no-store")
+			rawHTML, err := fs.ReadFile(webFS, "index.html")
+			if err != nil {
+				http.Error(w, "UI asset missing", http.StatusInternalServerError)
+				return
+			}
+			// Inject per-launch CSRF/API session token into served HTML head (never cached)
+			metaTag := fmt.Sprintf(`<meta name="lavisto-token" content="%s" />`, s.sessionToken)
+			rendered := strings.Replace(string(rawHTML), "</head>", "  "+metaTag+"\n</head>", 1)
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate")
+			_, _ = io.WriteString(w, rendered)
+			return
 		}
 		fileServer.ServeHTTP(w, r)
 	})
 
-	// Core config & Live API
+	// Core config, Privacy & Live API
 	mux.HandleFunc("/api/health", s.handleHealth)
 	mux.HandleFunc("/api/config", s.handleConfig)
+	mux.HandleFunc("/api/privacy", s.handlePrivacy)
 	mux.HandleFunc("/api/avatar/upload", s.handleAvatarUpload)
 	mux.HandleFunc("/api/live/test-key", s.handleTestKey)
 	mux.HandleFunc("/api/live/session", s.handleLiveSession)
@@ -208,10 +234,18 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/image/generate", s.handleGenerateImage)
 	mux.HandleFunc("/api/image/open-paint", s.handleOpenImageInPaint)
 
-	// 1-Click Auto-Update check
+	// P1: Verified Secure Updates
 	mux.HandleFunc("/api/update/check", s.handleUpdateCheck)
+	mux.HandleFunc("/api/update/verify-download", s.handleUpdateVerifyDownload)
 
-	return mux
+	// P2: Usage Tracking, AI Health Telemetry & Subscription Integration
+	mux.HandleFunc("/api/usage", s.handleUsage)
+	mux.HandleFunc("/api/usage/heartbeat", s.handleUsageHeartbeat)
+	mux.HandleFunc("/api/usage/export", s.handleUsageExport)
+	mux.HandleFunc("/api/subscription/activate", s.handleSubscriptionActivate)
+	mux.HandleFunc("/api/subscription/reset", s.handleSubscriptionReset)
+
+	return s.secureMiddleware(mux)
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
@@ -221,12 +255,12 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
+// handleHealth intentionally exposes only non-sensitive liveness info (no prompts or config).
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":       true,
-		"app":      "Lavisto Desktop Agent",
-		"version":  AppVersion,
-		"advisors": builtinAdvisors,
+		"ok":      true,
+		"app":     "Lavisto Desktop Agent",
+		"version": AppVersion,
 	})
 }
 
@@ -315,6 +349,24 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 		if v, ok := patch["systemAudioEnabled"].(bool); ok {
 			c.SystemAudioEnabled = v
 		}
+		if v, ok := patch["privacyPaused"].(bool); ok {
+			c.PrivacyPaused = v
+		}
+		if v, ok := patch["allowCamera"].(bool); ok {
+			c.AllowCamera = v
+		}
+		if v, ok := patch["allowMicrophone"].(bool); ok {
+			c.AllowMicrophone = v
+		}
+		if v, ok := patch["allowScreenCapture"].(bool); ok {
+			c.AllowScreenCapture = v
+		}
+		if v, ok := patch["allowClipboard"].(bool); ok {
+			c.AllowClipboard = v
+		}
+		if v, ok := patch["sensitiveWindowMask"].(bool); ok {
+			c.SensitiveWindowMask = v
+		}
 		if v, ok := patch["opacity"].(float64); ok {
 			c.Opacity = int(v)
 		}
@@ -389,6 +441,94 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) checkScreenPrivacy() (bool, string) {
+	cfg := s.store.Get()
+	if cfg.PrivacyPaused {
+		return false, "Privacy Pause is ON — resume privacy controls to allow screen vision."
+	}
+	if !cfg.AllowScreenCapture {
+		return false, "Screen capture is disabled in Privacy Controls (Studio → Desktop)."
+	}
+	if cfg.SensitiveWindowMask && s.host != nil {
+		if sensitive, label := IsSensitiveWindow(s.host.GetActiveAppName(), s.host.GetActiveWindow()); sensitive {
+			return false, fmt.Sprintf("Screen capture automatically masked while %s is active.", label)
+		}
+	}
+	return true, ""
+}
+
+func (s *Server) handlePrivacy(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet {
+		cfg := s.store.Get()
+		sensitive, label := false, ""
+		if s.host != nil {
+			sensitive, label = IsSensitiveWindow(s.host.GetActiveAppName(), s.host.GetActiveWindow())
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":                  true,
+			"privacyPaused":       cfg.PrivacyPaused,
+			"allowCamera":         cfg.AllowCamera,
+			"allowMicrophone":     cfg.AllowMicrophone,
+			"allowScreenCapture":  cfg.AllowScreenCapture,
+			"allowClipboard":      cfg.AllowClipboard,
+			"sensitiveWindowMask": cfg.SensitiveWindowMask,
+			"sensitiveActive":     sensitive,
+			"sensitiveApp":        label,
+		})
+		return
+	}
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	var patch map[string]any
+	if err := json.NewDecoder(r.Body).Decode(&patch); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON"})
+		return
+	}
+	if err := s.store.Update(func(c *AppConfig) {
+		if v, ok := patch["privacyPaused"].(bool); ok {
+			c.PrivacyPaused = v
+			if v {
+				c.ContinuousScreenWatch = false
+			}
+		}
+		if v, ok := patch["allowCamera"].(bool); ok {
+			c.AllowCamera = v
+			if !v {
+				c.CameraEnabled = false
+			}
+		}
+		if v, ok := patch["allowMicrophone"].(bool); ok {
+			c.AllowMicrophone = v
+			if !v {
+				c.MicEnabled = false
+			}
+		}
+		if v, ok := patch["allowScreenCapture"].(bool); ok {
+			c.AllowScreenCapture = v
+			if !v {
+				c.ContinuousScreenWatch = false
+			}
+		}
+		if v, ok := patch["allowClipboard"].(bool); ok {
+			c.AllowClipboard = v
+		}
+		if v, ok := patch["sensitiveWindowMask"].(bool); ok {
+			c.SensitiveWindowMask = v
+		}
+	}); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	cfg := s.store.Get()
+	if cfg.PrivacyPaused && s.host != nil {
+		s.host.ClearCanvasGuide()
+		s.host.UpdateSubtitleOverlay(false, "", "")
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "config": cfg})
+}
+
 func (s *Server) handleAvatarUpload(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
@@ -432,20 +572,13 @@ func (s *Server) handleTestKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	httpReq, _ := http.NewRequest(http.MethodGet, "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1", nil)
-	httpReq.Header.Set("x-goog-api-key", key)
-	resp, err := s.http.Do(httpReq)
+	status, _, err := DoGeminiJSON(s.http, s.ai, "test_key", http.MethodGet, "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1", key, nil, 2)
 	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": "Network error reaching Gemini API: " + err.Error()})
-		return
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
-		writeJSON(w, http.StatusUnauthorized, map[string]any{
-			"ok":    false,
-			"error": fmt.Sprintf("Gemini API rejected key (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(body))),
-		})
+		code := http.StatusUnauthorized
+		if status == 0 || status >= 500 {
+			code = http.StatusBadGateway
+		}
+		writeJSON(w, code, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
@@ -843,21 +976,13 @@ func (s *Server) handleLiveSession(w http.ResponseWriter, r *http.Request) {
 	}
 
 	bodyBytes, _ := json.Marshal(createBody)
-	createReq, _ := http.NewRequest(http.MethodPost, "https://generativelanguage.googleapis.com/v1beta/interactions", bytes.NewReader(bodyBytes))
-	createReq.Header.Set("Content-Type", "application/json")
-	createReq.Header.Set("x-goog-api-key", cfg.APIKey)
-
-	createResp, err := s.http.Do(createReq)
+	createStatus, createRaw, err := DoGeminiJSON(s.http, s.ai, "live_session", http.MethodPost, "https://generativelanguage.googleapis.com/v1beta/interactions", cfg.APIKey, bodyBytes, 3)
 	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "Failed to contact Gemini Live API: " + err.Error()})
-		return
-	}
-	defer createResp.Body.Close()
-	createRaw, _ := io.ReadAll(io.LimitReader(createResp.Body, 16384))
-	if createResp.StatusCode < 200 || createResp.StatusCode >= 300 {
-		writeJSON(w, createResp.StatusCode, map[string]string{
-			"error": fmt.Sprintf("Failed to create live session (HTTP %d): %s", createResp.StatusCode, strings.TrimSpace(string(createRaw))),
-		})
+		code := createStatus
+		if code == 0 {
+			code = http.StatusBadGateway
+		}
+		writeJSON(w, code, map[string]string{"error": err.Error()})
 		return
 	}
 
@@ -873,25 +998,17 @@ func (s *Server) handleLiveSession(w http.ResponseWriter, r *http.Request) {
 	tokPayload, _ := json.Marshal(map[string]string{
 		"expire_time": time.Now().UTC().Add(6 * time.Hour).Format(time.RFC3339),
 	})
-	tokReq, _ := http.NewRequest(
-		http.MethodPost,
+	tokStatus, tokRaw, err := DoGeminiJSON(
+		s.http, s.ai, "live_auth_token", http.MethodPost,
 		fmt.Sprintf("https://generativelanguage.googleapis.com/v1beta/interactions/%s/auth_tokens", created.ID),
-		bytes.NewReader(tokPayload),
+		cfg.APIKey, tokPayload, 3,
 	)
-	tokReq.Header.Set("Content-Type", "application/json")
-	tokReq.Header.Set("x-goog-api-key", cfg.APIKey)
-
-	tokResp, err := s.http.Do(tokReq)
 	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "Failed to mint live auth token: " + err.Error()})
-		return
-	}
-	defer tokResp.Body.Close()
-	tokRaw, _ := io.ReadAll(io.LimitReader(tokResp.Body, 8192))
-	if tokResp.StatusCode < 200 || tokResp.StatusCode >= 300 {
-		writeJSON(w, tokResp.StatusCode, map[string]string{
-			"error": fmt.Sprintf("Failed to mint auth token (HTTP %d): %s", tokResp.StatusCode, strings.TrimSpace(string(tokRaw))),
-		})
+		code := tokStatus
+		if code == 0 {
+			code = http.StatusBadGateway
+		}
+		writeJSON(w, code, map[string]string{"error": err.Error()})
 		return
 	}
 
@@ -902,6 +1019,8 @@ func (s *Server) handleLiveSession(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "Missing auth_token in Gemini response"})
 		return
 	}
+
+	s.usage.RecordEvent("live_session", 0)
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"interactionId": created.ID,
@@ -926,13 +1045,20 @@ func (s *Server) handleDesktopStatus(w http.ResponseWriter, r *http.Request) {
 	clipboardChanged := false
 	clipboardPreview := ""
 	clipboardLen := 0
+	sensitiveActive := false
+	sensitiveApp := ""
 
+	cfg := s.store.Get()
 	if s.host != nil {
 		title = s.host.GetActiveWindow()
 		appName = s.host.GetActiveAppName()
 		inMeeting, meetingApp = s.host.IsMeetingActive()
+		if cfg.SensitiveWindowMask {
+			sensitiveActive, sensitiveApp = IsSensitiveWindow(appName, title)
+		}
 
-		if s.store.Get().SmartClipboard {
+		// P0 Privacy: Never watch or preview clipboard when Privacy Pause, AllowClipboard=false, or a Sensitive Window is active
+		if cfg.SmartClipboard && cfg.AllowClipboard && !cfg.PrivacyPaused && !sensitiveActive {
 			if clip, err := s.host.ReadClipboard(); err == nil {
 				trimmed := strings.TrimSpace(clip)
 				if len(trimmed) >= 12 && len(trimmed) <= 12000 {
@@ -968,10 +1094,17 @@ func (s *Server) handleDesktopStatus(w http.ResponseWriter, r *http.Request) {
 		"clipboardChanged": clipboardChanged,
 		"clipboardPreview": clipboardPreview,
 		"clipboardLen":     clipboardLen,
+		"privacyPaused":    cfg.PrivacyPaused,
+		"sensitiveActive":  sensitiveActive,
+		"sensitiveApp":     sensitiveApp,
 	})
 }
 
 func (s *Server) handleScreenshot(w http.ResponseWriter, r *http.Request) {
+	if ok, reason := s.checkScreenPrivacy(); !ok {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": reason, "privacyBlocked": true})
+		return
+	}
 	if s.host == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "desktop host unavailable"})
 		return
@@ -1023,6 +1156,17 @@ func (s *Server) handleClipboard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == http.MethodGet {
+		cfg := s.store.Get()
+		if cfg.PrivacyPaused || !cfg.AllowClipboard {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Clipboard reading is paused by Privacy Controls."})
+			return
+		}
+		if cfg.SensitiveWindowMask {
+			if sensitive, label := IsSensitiveWindow(s.host.GetActiveAppName(), s.host.GetActiveWindow()); sensitive {
+				writeJSON(w, http.StatusForbidden, map[string]string{"error": fmt.Sprintf("Clipboard read masked while %s is active.", label)})
+				return
+			}
+		}
 		text, err := s.host.ReadClipboard()
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
@@ -1382,21 +1526,108 @@ func (s *Server) handleUpdateCheck(w http.ResponseWriter, r *http.Request) {
 	var meta struct {
 		Version     string `json:"version"`
 		DownloadURL string `json:"downloadUrl"`
+		SHA256      string `json:"sha256"`
+		Signature   string `json:"signature"`
 		Notes       string `json:"notes"`
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&meta); err != nil || meta.Version == "" {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 8192)).Decode(&meta); err != nil || meta.Version == "" {
 		meta.Version = AppVersion
 	}
-	dl := meta.DownloadURL
-	if dl == "" {
+	dl := strings.TrimSpace(meta.DownloadURL)
+	if dl == "" || !IsAllowedUpdateURL(dl) {
 		dl = installerRawURL
 	}
+	sigErr := VerifyUpdateManifestSignature(meta.Version, dl, meta.SHA256, meta.Signature, releaseManifestPubKeyB64)
+	updateAvail := isNewerVersion(meta.Version, AppVersion) && sigErr == nil
 	writeJSON(w, http.StatusOK, map[string]any{
 		"currentVersion":  AppVersion,
 		"latestVersion":   meta.Version,
-		"updateAvailable": isNewerVersion(meta.Version, AppVersion),
+		"updateAvailable": updateAvail,
 		"downloadUrl":     dl,
+		"sha256":          strings.ToLower(strings.TrimSpace(meta.SHA256)),
+		"verifiedSource":  IsAllowedUpdateURL(dl),
+		"signatureValid":  sigErr == nil,
 		"notes":           meta.Notes,
+	})
+}
+
+// handleUpdateVerifyDownload securely downloads the HTTPS update installer from the pinned GitHub repo,
+// verifies its SHA-256 digest against the manifest BEFORE launching, and rejects tampered downloads.
+func (s *Server) handleUpdateVerifyDownload(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	var req struct {
+		DownloadURL string `json:"downloadUrl"`
+		ExpectedSHA string `json:"sha256"`
+		Version     string `json:"version"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request"})
+		return
+	}
+	dl := strings.TrimSpace(req.DownloadURL)
+	if dl == "" {
+		dl = installerRawURL
+	}
+	if !IsAllowedUpdateURL(dl) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "update URL rejected by pinned HTTPS domain policy"})
+		return
+	}
+	httpReq, _ := http.NewRequest(http.MethodGet, dl, nil)
+	httpReq.Header.Set("User-Agent", "LavistoDesktopAgent/"+AppVersion)
+	dlClient := &http.Client{
+		Timeout: 120 * time.Second,
+		CheckRedirect: func(r *http.Request, via []*http.Request) error {
+			if len(via) > 5 || !IsAllowedUpdateURL(r.URL.String()) {
+				return fmt.Errorf("blocked untrusted redirect during update download")
+			}
+			return nil
+		},
+	}
+	resp, err := dlClient.Do(httpReq)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "failed to download update: " + err.Error()})
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": fmt.Sprintf("update download returned HTTP %d", resp.StatusCode)})
+		return
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 80<<20))
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "failed reading update installer"})
+		return
+	}
+	if strings.TrimSpace(req.ExpectedSHA) != "" {
+		if err := VerifySHA256Bytes(raw, req.ExpectedSHA); err != nil {
+			writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+			return
+		}
+	}
+	sum := sha256.Sum256(raw)
+	actualHex := hex.EncodeToString(sum[:])
+
+	home, _ := os.UserHomeDir()
+	dlDir := filepath.Join(home, "Downloads")
+	_ = os.MkdirAll(dlDir, 0o755)
+	verSlug := SanitizeFilename(req.Version)
+	if verSlug == "uploaded-file" || verSlug == "" {
+		verSlug = "latest"
+	}
+	outPath := filepath.Join(dlDir, fmt.Sprintf("Lavisto-Agent-Setup-v%s.msi", verSlug))
+	if err := os.WriteFile(outPath, raw, 0o644); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":       true,
+		"path":     outPath,
+		"sha256":   actualHex,
+		"verified": strings.TrimSpace(req.ExpectedSHA) != "",
+		"sizeBytes": len(raw),
 	})
 }
 
@@ -1497,6 +1728,10 @@ func (s *Server) handleVisionPoint(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "description is required"})
 		return
 	}
+	if ok, reason := s.checkScreenPrivacy(); !ok {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": reason})
+		return
+	}
 	if s.host == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "desktop host unavailable"})
 		return
@@ -1506,6 +1741,7 @@ func (s *Server) handleVisionPoint(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
+	s.usage.RecordEvent("vision_call", 0)
 	loc, err := LocateUIElementWithGeminiHelium(s.store.Get().APIKey, s.http, b64, req.Description)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
@@ -1533,6 +1769,10 @@ func (s *Server) handleVisionClick(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
 		return
 	}
+	if ok, reason := s.checkScreenPrivacy(); !ok {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": reason})
+		return
+	}
 	if !s.store.Get().AllowUIControl {
 		writeJSON(w, http.StatusForbidden, map[string]string{
 			"error": "UI Control is currently OFF for safety. Turn ON 'Allow Lavisto to Click & Replay Steps' in Studio → Skills & Mem first (or ask me to point at it with a spotlight instead).",
@@ -1556,6 +1796,7 @@ func (s *Server) handleVisionClick(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
+	s.usage.RecordEvent("vision_call", 0)
 	loc, err := LocateUIElementWithGeminiHelium(s.store.Get().APIKey, s.http, b64, req.Description)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
@@ -1585,6 +1826,10 @@ func (s *Server) handleCanvasGuide(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
 		return
 	}
+	if ok, reason := s.checkScreenPrivacy(); !ok {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": reason})
+		return
+	}
 	var req struct {
 		Subject     string `json:"subject"`
 		DurationSec int    `json:"durationSec"`
@@ -1606,6 +1851,7 @@ func (s *Server) handleCanvasGuide(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
+	s.usage.RecordEvent("vision_call", 0)
 	appName := s.host.GetActiveAppName()
 	guide, err := GenerateCanvasGuideWithGeminiHelium(s.store.Get().APIKey, s.http, b64, appName, req.Subject)
 	if err != nil {
@@ -1711,8 +1957,19 @@ func (s *Server) handleAnalyzeFile(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "file too large or invalid JSON (max ~12 MB)"})
 		return
 	}
-	if strings.TrimSpace(req.Filename) == "" {
-		req.Filename = "dropped-file"
+	req.Filename = SanitizeFilename(req.Filename)
+	var decoded []byte
+	if req.DataBase64 != "" {
+		var err error
+		decoded, err = base64.StdEncoding.DecodeString(req.DataBase64)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid base64 file encoding"})
+			return
+		}
+	}
+	if err := ValidateUploadedPayload(req.Filename, req.MimeType, decoded, req.TextContent); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
 	}
 	res, err := AnalyzeDroppedFileWithGemini(
 		s.store.Get().APIKey,
@@ -1727,6 +1984,7 @@ func (s *Server) handleAnalyzeFile(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
 		return
 	}
+	s.usage.RecordEvent("file_read", 0)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "result": res})
 }
 
@@ -1808,6 +2066,10 @@ func (s *Server) handleSnipRegion(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
 		return
 	}
+	if ok, reason := s.checkScreenPrivacy(); !ok {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": reason})
+		return
+	}
 	if s.host == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "desktop host unavailable"})
 		return
@@ -1817,6 +2079,7 @@ func (s *Server) handleSnipRegion(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
+	s.usage.RecordEvent("vision_call", 0)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "mimeType": "image/jpeg", "data": b64})
 }
 
@@ -1841,6 +2104,10 @@ func (s *Server) handleSubtitleOverlay(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSystemAudioStream(w http.ResponseWriter, r *http.Request) {
+	if s.store.Get().PrivacyPaused {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Privacy Pause is ON — PC audio loopback blocked."})
+		return
+	}
 	if s.host == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "desktop host unavailable"})
 		return
@@ -1933,6 +2200,7 @@ func (s *Server) handleRunRoutine(w http.ResponseWriter, r *http.Request) {
 		s.assistant.AddReminder(fmt.Sprintf("%s focus sprint complete!", rt.Name), float64(rt.FocusMinutes))
 		actionsDone = append(actionsDone, fmt.Sprintf("%dm timer", rt.FocusMinutes))
 	}
+	s.usage.RecordEvent("routine_run", 0)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":          true,
 		"routine":     rt,
@@ -1962,7 +2230,11 @@ func (s *Server) handleReadLocalFile(w http.ResponseWriter, r *http.Request) {
 	}
 	clean := filepath.Clean(req.Path)
 	if !IsSafeUserFilePath(clean) {
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "access limited to Documents, Downloads, Desktop, and Pictures/Lavisto Art"})
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "access limited to safe non-executable files in Documents, Downloads, Desktop, and Pictures/Lavisto Art"})
+		return
+	}
+	if !IsAllowedReadableFile(clean) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "file type is blocked or unsupported for local reading"})
 		return
 	}
 	info, err := os.Stat(clean)
@@ -1981,28 +2253,42 @@ func (s *Server) handleReadLocalFile(w http.ResponseWriter, r *http.Request) {
 	}
 	ext := strings.ToLower(filepath.Ext(clean))
 	var mimeType, dataB64, textContent string
+	var binPayload []byte
 	switch ext {
 	case ".pdf":
 		mimeType = "application/pdf"
 		dataB64 = base64.StdEncoding.EncodeToString(raw)
+		binPayload = raw
 	case ".jpg", ".jpeg":
 		mimeType = "image/jpeg"
 		dataB64 = base64.StdEncoding.EncodeToString(raw)
+		binPayload = raw
 	case ".png":
 		mimeType = "image/png"
 		dataB64 = base64.StdEncoding.EncodeToString(raw)
+		binPayload = raw
 	case ".webp":
 		mimeType = "image/webp"
 		dataB64 = base64.StdEncoding.EncodeToString(raw)
+		binPayload = raw
+	case ".gif":
+		mimeType = "image/gif"
+		dataB64 = base64.StdEncoding.EncodeToString(raw)
+		binPayload = raw
 	default:
 		mimeType = "text/plain"
 		textContent = string(raw)
+	}
+	if err := ValidateUploadedPayload(filepath.Base(clean), mimeType, binPayload, textContent); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
 	}
 	res, err := AnalyzeDroppedFileWithGemini(s.store.Get().APIKey, s.http, filepath.Base(clean), mimeType, dataB64, textContent, req.Question)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
 		return
 	}
+	s.usage.RecordEvent("file_read", 0)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "result": res, "path": clean})
 }
 
@@ -2025,6 +2311,7 @@ func (s *Server) handleGenerateImage(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
 		return
 	}
+	s.usage.RecordEvent("art_generate", 0)
 	if req.OpenInPaint && s.host != nil && art.FilePath != "" {
 		if art.Mode == "raster" {
 			_ = s.host.OpenInPaint(art.FilePath)
@@ -2058,11 +2345,18 @@ func (s *Server) handleOpenImageInPaint(w http.ResponseWriter, r *http.Request) 
 		if idx := strings.Index(raw, ","); idx >= 0 {
 			raw = raw[idx+1:]
 		}
-		if decoded, err := base64.StdEncoding.DecodeString(raw); err == nil {
-			fname := fmt.Sprintf("paint_ref_%s.png", time.Now().Format("2006-01-02_15-04-05"))
-			targetPath = filepath.Join(userArtDir(), fname)
-			_ = os.WriteFile(targetPath, decoded, 0o644)
+		decoded, err := base64.StdEncoding.DecodeString(raw)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid PNG image encoding"})
+			return
 		}
+		if err := ValidateAvatarBytes(decoded); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid PNG image signature"})
+			return
+		}
+		fname := fmt.Sprintf("paint_ref_%s.png", time.Now().Format("2006-01-02_15-04-05"))
+		targetPath = filepath.Join(userArtDir(), fname)
+		_ = os.WriteFile(targetPath, decoded, 0o644)
 	}
 	if targetPath == "" || !IsSafeUserFilePath(targetPath) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "valid art image path required"})
@@ -2074,6 +2368,102 @@ func (s *Server) handleOpenImageInPaint(w http.ResponseWriter, r *http.Request) 
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "filePath": targetPath})
 }
+
+// =========================================================================
+// P2: Usage Tracking, AI Reliability Metrics & Subscription Management
+// =========================================================================
+func (s *Server) handleUsage(w http.ResponseWriter, r *http.Request) {
+	snap := s.usage.Snapshot(s.store.Get(), s.ai)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "usage": snap})
+}
+
+func (s *Server) handleUsageHeartbeat(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	var req struct {
+		Minutes float64 `json:"minutes"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	if req.Minutes <= 0 || req.Minutes > 15 {
+		req.Minutes = 1.0
+	}
+	s.usage.RecordEvent("live_minutes", req.Minutes)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleUsageExport(w http.ResponseWriter, r *http.Request) {
+	snap := s.usage.Snapshot(s.store.Get(), s.ai)
+	if strings.EqualFold(r.URL.Query().Get("format"), "csv") {
+		var sb strings.Builder
+		sb.WriteString("date,live_sessions,live_minutes,vision_calls,file_reads,art_generations,routine_runs,estimated_cost_usd\n")
+		for _, d := range snap.RecentDays {
+			sb.WriteString(fmt.Sprintf("%s,%d,%.2f,%d,%d,%d,%d,%.4f\n",
+				d.Date, d.LiveSessions, d.LiveMinutes, d.VisionCalls, d.FileReads, d.ArtGenerations, d.RoutineRuns, d.EstimatedCostUS))
+		}
+		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+		w.Header().Set("Content-Disposition", `attachment; filename="lavisto-usage-metrics.csv"`)
+		w.Header().Set("Cache-Control", "no-store")
+		_, _ = io.WriteString(w, sb.String())
+		return
+	}
+	writeJSON(w, http.StatusOK, snap)
+}
+
+func (s *Server) handleSubscriptionActivate(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	var req struct {
+		LicenseKey string `json:"licenseKey"`
+		Email      string `json:"email"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request"})
+		return
+	}
+	tier, err := ValidateSubscriptionLicense(req.LicenseKey)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	if err := s.store.Update(func(c *AppConfig) {
+		c.PlanTier = tier
+		c.LicenseKey = strings.TrimSpace(req.LicenseKey)
+		c.LicenseEmail = strings.TrimSpace(req.Email)
+		c.LicenseStatus = "active"
+	}); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":   true,
+		"plan": ResolvePlanEntitlements(s.store.Get()),
+	})
+}
+
+func (s *Server) handleSubscriptionReset(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	if err := s.store.Update(func(c *AppConfig) {
+		c.PlanTier = "byok"
+		c.LicenseKey = ""
+		c.LicenseEmail = ""
+		c.LicenseStatus = "byok"
+	}); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":   true,
+		"plan": ResolvePlanEntitlements(s.store.Get()),
+	})
+}
+
 
 
 

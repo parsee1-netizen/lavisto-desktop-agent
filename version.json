@@ -1,5 +1,7 @@
 {
-  "version": "2.6.0",
+  "version": "2.7.0",
   "downloadUrl": "https://github.com/parsee1-netizen/lavisto-desktop-agent/raw/main/Lavisto-Agent-Setup.msi",
-  "notes": "8 Major Upgrades: Snip-to-Ask Region Capture (Ctrl+Shift+S), AI Art Reference & Paint Generator, 1-Command Desktop Routines (Paint/Work/Chill Mode + custom), Local File Finder & Reader, Smart Clipboard Action Pills, Floating Click-Through Subtitle & Live Translation Bar, Webcam Posture/Water/20-20-20 Eye Coach, and Windows WASAPI System Audio Listening."
+  "sha256": "938fc59228ed69b78aefbb1943949acbba305347b030d4fcc8db13e809da6d0d",
+  "exeSha256": "1828bc56f1794d8ee337bce890ae81211e89379019d40a3718c5dabdad144541",
+  "notes": "Production Security & Reliability Release: per-session X-Lavisto-Token local API auth + CSRF/Host hardening, zero plaintext API-key fallback (DPAPI/AES-256-GCM), Privacy Kill-Switch (Ctrl+Shift+P) with hardware webcam LED-off & password-manager auto-masking, symlink/magic-byte file validation, SHA-256 verified updates + Authenticode signing CI, resilient Gemini retries & circuit breaker, usage tracking + subscription licensing, automated Go race test suite, and P3 production/investor docs."
 }

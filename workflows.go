@@ -1,10 +1,8 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -378,18 +376,9 @@ func distillWithGeminiHelium(apiKey string, client *http.Client, appName, goal s
 		"input":             inputs,
 	}
 	b, _ := json.Marshal(reqBody)
-	req, _ := http.NewRequest(http.MethodPost, "https://generativelanguage.googleapis.com/v1/interactions", bytes.NewReader(b))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("x-goog-api-key", apiKey)
-
-	resp, err := client.Do(req)
+	_, raw, err := DoGeminiJSON(client, globalAIReliability, "workflow_distill", http.MethodPost, "https://generativelanguage.googleapis.com/v1/interactions", apiKey, b, 3)
 	if err != nil {
 		return distilledPayload{}, err
-	}
-	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return distilledPayload{}, fmt.Errorf("helium HTTP %d", resp.StatusCode)
 	}
 
 	var parsed struct {
@@ -414,15 +403,8 @@ func distillWithGeminiHelium(apiKey string, client *http.Client, appName, goal s
 			}
 		}
 	}
-	s := strings.TrimSpace(text.String())
-	// Strip markdown fences if model wrapped JSON
-	if idx := strings.Index(s, "{"); idx >= 0 {
-		if end := strings.LastIndex(s, "}"); end > idx {
-			s = s[idx : end+1]
-		}
-	}
 	var out distilledPayload
-	if err := json.Unmarshal([]byte(s), &out); err != nil {
+	if err := ParseFlexibleJSON(text.String(), &out); err != nil {
 		return distilledPayload{}, err
 	}
 	return out, nil
@@ -529,18 +511,9 @@ func LocateUIElementWithGeminiHelium(apiKey string, client *http.Client, screens
 		},
 	}
 	b, _ := json.Marshal(reqBody)
-	req, _ := http.NewRequest(http.MethodPost, "https://generativelanguage.googleapis.com/v1/interactions", bytes.NewReader(b))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("x-goog-api-key", apiKey)
-
-	resp, err := client.Do(req)
+	_, raw, err := DoGeminiJSON(client, globalAIReliability, "vision_point", http.MethodPost, "https://generativelanguage.googleapis.com/v1/interactions", apiKey, b, 3)
 	if err != nil {
 		return LocatedUIElement{}, err
-	}
-	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 32*1024))
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return LocatedUIElement{}, fmt.Errorf("vision lookup failed (HTTP %d)", resp.StatusCode)
 	}
 
 	var parsed struct {
@@ -565,14 +538,8 @@ func LocateUIElementWithGeminiHelium(apiKey string, client *http.Client, screens
 			}
 		}
 	}
-	s := strings.TrimSpace(text.String())
-	if idx := strings.Index(s, "{"); idx >= 0 {
-		if end := strings.LastIndex(s, "}"); end > idx {
-			s = s[idx : end+1]
-		}
-	}
 	var out LocatedUIElement
-	if err := json.Unmarshal([]byte(s), &out); err != nil {
+	if err := ParseFlexibleJSON(text.String(), &out); err != nil {
 		return LocatedUIElement{}, err
 	}
 	if out.X < 0 || out.X > 1 || out.Y < 0 || out.Y > 1 {
@@ -618,18 +585,9 @@ func GenerateCanvasGuideWithGeminiHelium(apiKey string, client *http.Client, scr
 		},
 	}
 	b, _ := json.Marshal(reqBody)
-	req, _ := http.NewRequest(http.MethodPost, "https://generativelanguage.googleapis.com/v1/interactions", bytes.NewReader(b))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("x-goog-api-key", apiKey)
-
-	resp, err := client.Do(req)
+	_, raw, err := DoGeminiJSON(client, globalAIReliability, "canvas_guide", http.MethodPost, "https://generativelanguage.googleapis.com/v1/interactions", apiKey, b, 3)
 	if err != nil {
 		return CanvasGuideResult{}, err
-	}
-	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return CanvasGuideResult{}, fmt.Errorf("canvas guide generation failed (HTTP %d)", resp.StatusCode)
 	}
 
 	var parsed struct {
@@ -654,14 +612,8 @@ func GenerateCanvasGuideWithGeminiHelium(apiKey string, client *http.Client, scr
 			}
 		}
 	}
-	s := strings.TrimSpace(text.String())
-	if idx := strings.Index(s, "{"); idx >= 0 {
-		if end := strings.LastIndex(s, "}"); end > idx {
-			s = s[idx : end+1]
-		}
-	}
 	var out CanvasGuideResult
-	if err := json.Unmarshal([]byte(s), &out); err != nil {
+	if err := ParseFlexibleJSON(text.String(), &out); err != nil {
 		return CanvasGuideResult{}, err
 	}
 	return out, nil
@@ -732,18 +684,9 @@ func AnalyzeDroppedFileWithGemini(apiKey string, client *http.Client, filename, 
 		"input":             inputs,
 	}
 	b, _ := json.Marshal(reqBody)
-	req, _ := http.NewRequest(http.MethodPost, "https://generativelanguage.googleapis.com/v1/interactions", bytes.NewReader(b))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("x-goog-api-key", apiKey)
-
-	resp, err := client.Do(req)
+	_, raw, err := DoGeminiJSON(client, globalAIReliability, "file_analyze", http.MethodPost, "https://generativelanguage.googleapis.com/v1/interactions", apiKey, b, 3)
 	if err != nil {
 		return AnalyzedFileResult{}, err
-	}
-	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 128*1024))
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return AnalyzedFileResult{}, fmt.Errorf("file analysis failed (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(raw)))
 	}
 
 	var parsed struct {
@@ -768,14 +711,8 @@ func AnalyzeDroppedFileWithGemini(apiKey string, client *http.Client, filename, 
 			}
 		}
 	}
-	s := strings.TrimSpace(text.String())
-	if idx := strings.Index(s, "{"); idx >= 0 {
-		if end := strings.LastIndex(s, "}"); end > idx {
-			s = s[idx : end+1]
-		}
-	}
 	var out AnalyzedFileResult
-	if err := json.Unmarshal([]byte(s), &out); err != nil {
+	if err := ParseFlexibleJSON(text.String(), &out); err != nil {
 		// Graceful fallback if model returned plain prose
 		out = AnalyzedFileResult{
 			Filename: filename,

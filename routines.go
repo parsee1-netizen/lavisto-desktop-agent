@@ -202,18 +202,56 @@ func safeUserRoots() []struct{ label, path string } {
 }
 
 func IsSafeUserFilePath(p string) bool {
-	clean := filepath.Clean(strings.TrimSpace(p))
-	if clean == "" {
+	trimmed := strings.TrimSpace(p)
+	if trimmed == "" || strings.ContainsRune(trimmed, 0) {
 		return false
 	}
-	lowClean := strings.ToLower(clean)
+	abs, err := filepath.Abs(filepath.Clean(trimmed))
+	if err != nil {
+		return false
+	}
+	// Resolve symlinks to prevent escaping allowed user folders via symlinked files or parent dirs.
+	resolved := abs
+	if eval, err := filepath.EvalSymlinks(abs); err == nil {
+		resolved = eval
+	} else if parentEval, err := filepath.EvalSymlinks(filepath.Dir(abs)); err == nil {
+		resolved = filepath.Join(parentEval, filepath.Base(abs))
+	}
+
+	inRoot := false
+	isExactRoot := false
+	lowResolved := strings.ToLower(resolved)
 	for _, root := range safeUserRoots() {
-		lowRoot := strings.ToLower(filepath.Clean(root.path))
-		if lowClean == lowRoot || strings.HasPrefix(lowClean, lowRoot+string(os.PathSeparator)) {
-			return true
+		rootAbs, err := filepath.Abs(filepath.Clean(root.path))
+		if err != nil {
+			continue
+		}
+		rootEval := rootAbs
+		if ev, err := filepath.EvalSymlinks(rootAbs); err == nil {
+			rootEval = ev
+		}
+		lowRoot := strings.ToLower(rootEval)
+		if lowResolved == lowRoot {
+			inRoot = true
+			isExactRoot = true
+			break
+		}
+		if strings.HasPrefix(lowResolved, lowRoot+string(os.PathSeparator)) {
+			inRoot = true
+			break
 		}
 	}
-	return false
+	if !inRoot {
+		return false
+	}
+	if isExactRoot {
+		return true
+	}
+	// Allow opening safe subdirectories (e.g., Documents/Lavisto Notes), but reject blocked files/executables/secrets.
+	if info, err := os.Stat(resolved); err == nil && info.IsDir() {
+		return true
+	}
+	return !IsBlockedFilename(resolved)
 }
 
 func SearchLocalFiles(query, extFilter string) []LocalFileMatch {
@@ -240,6 +278,10 @@ func SearchLocalFiles(query, extFilter string) []LocalFileMatch {
 			if scanned > maxScan {
 				return fs.SkipAll
 			}
+			// Never traverse or surface symlinks pointing outside user folders
+			if d.Type()&os.ModeSymlink != 0 {
+				return nil
+			}
 			depth := strings.Count(filepath.Clean(p), string(os.PathSeparator)) - baseDepth
 			if d.IsDir() {
 				name := strings.ToLower(d.Name())
@@ -249,7 +291,7 @@ func SearchLocalFiles(query, extFilter string) []LocalFileMatch {
 				return nil
 			}
 			fname := d.Name()
-			if strings.HasPrefix(fname, ".") || strings.EqualFold(fname, "desktop.ini") {
+			if strings.HasPrefix(fname, ".") || strings.EqualFold(fname, "desktop.ini") || IsBlockedFilename(p) {
 				return nil
 			}
 			fext := strings.ToLower(filepath.Ext(fname))
@@ -388,18 +430,9 @@ func GenerateReferenceImageWithGemini(apiKey string, client *http.Client, prompt
 		"input":             svgPrompt,
 	}
 	sb, _ := json.Marshal(svgBody)
-	sreq, _ := http.NewRequest(http.MethodPost, "https://generativelanguage.googleapis.com/v1/interactions", bytes.NewReader(sb))
-	sreq.Header.Set("Content-Type", "application/json")
-	sreq.Header.Set("x-goog-api-key", apiKey)
-
-	sresp, err := client.Do(sreq)
+	_, sraw, err := DoGeminiJSON(client, globalAIReliability, "art_generate", http.MethodPost, "https://generativelanguage.googleapis.com/v1/interactions", apiKey, sb, 3)
 	if err != nil {
 		return GeneratedArtResult{}, err
-	}
-	defer sresp.Body.Close()
-	sraw, _ := io.ReadAll(io.LimitReader(sresp.Body, 256*1024))
-	if sresp.StatusCode < 200 || sresp.StatusCode >= 300 {
-		return GeneratedArtResult{}, fmt.Errorf("art reference generation failed (HTTP %d)", sresp.StatusCode)
 	}
 	var sparsed struct {
 		Steps []struct {

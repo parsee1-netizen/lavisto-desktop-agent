@@ -1,0 +1,81 @@
+name: Build, Test & Sign Windows Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test-and-vet:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Bundle frontend
+        run: |
+          npm --prefix frontend-build ci || npm --prefix frontend-build install
+          npx --prefix frontend-build esbuild frontend-build/src/app.js --bundle --format=iife --target=es2022 --minify --outfile=web/app.bundle.js
+      - name: Vet Linux & Windows builds
+        run: |
+          go vet ./...
+          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go vet ./...
+      - name: Run automated Go test suite (with race detector)
+        run: go test -v -race ./...
+
+  build-and-sign-windows:
+    needs: test-and-vet
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Bundle frontend
+        run: |
+          npm --prefix frontend-build ci || npm --prefix frontend-build install
+          npx --prefix frontend-build esbuild frontend-build/src/app.js --bundle --format=iife --target=es2022 --minify --outfile=web/app.bundle.js
+      - name: Compile unstripped Windows binary
+        env:
+          GOOS: windows
+          GOARCH: amd64
+          CGO_ENABLED: "0"
+        run: |
+          mkdir -Force dist | Out-Null
+          go build -ldflags="-H=windowsgui" -o dist/LavistoAgent.exe .
+      - name: Package MSI and EXE installers
+        run: |
+          candle.exe -arch x64 installer/LavistoSetup.wxs -o dist/LavistoSetup.wixobj
+          light.exe -o dist/Lavisto-Agent-Setup.msi dist/LavistoSetup.wixobj
+          makensis.exe /V2 installer/LavistoSetup.nsi
+      - name: Authenticode Code Sign & Generate SHA256SUMS
+        if: env.SIGN_PFX_BASE64 != ''
+        env:
+          SIGN_PFX_BASE64: ${{ secrets.WINDOWS_SIGNING_CERT_PFX_B64 }}
+          SIGN_PFX_PASSWORD: ${{ secrets.WINDOWS_SIGNING_CERT_PASSWORD }}
+        run: |
+          [IO.File]::WriteAllBytes("$env:TEMP\signing.pfx", [Convert]::FromBase64String($env:SIGN_PFX_BASE64))
+          $env:SIGN_PFX_PATH = "$env:TEMP\signing.pfx"
+          $ver = (Get-Content version.json -Raw | ConvertFrom-Json).version
+          .\scripts\sign-release.ps1 -Version $ver
+          Remove-Item "$env:TEMP\signing.pfx" -Force
+      - name: Upload signed release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: lavisto-windows-release
+          path: |
+            dist/Lavisto-Agent-Setup.msi
+            dist/Lavisto-Agent-Setup.exe
+            SHA256SUMS.txt
+            version.json

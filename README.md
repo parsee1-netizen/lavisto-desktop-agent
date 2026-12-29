@@ -1,28 +1,46 @@
-# Lavisto Desktop Agent (Windows)
+# Lavisto Desktop Agent (v2.7.0)
 
-Real-photo AI desktop companion with live camera vision, real-time Gemini Live voice (`gemini-live-1` WebRTC), Always-on-Top floating modes, System Tray icon, and native Windows desktop tools — packaged as a real Windows `.exe` installer (`Lavisto-Agent-Setup.exe`).
+Native Windows 10/11 (x64) desktop AI companion that sees you continuously via webcam, speaks in real time via Gemini Live WebRTC, coaches you visually inside apps like Microsoft Paint, and runs securely inside your desktop.
 
-## Features
-- **Real Windows Installer (`Lavisto-Agent-Setup.exe`)**: Standard Next → Install wizard with Start Menu & Desktop shortcuts, automatic WebView2 check, and Windows Add/Remove Programs uninstaller. No `.bat` scripts.
-- **Always-On Live Camera Vision & Real-Time Voice**: Uses Google Gemini Live Interactions (`gemini-live-1`, `v1beta` WebRTC) for low-latency hands-free voice + live camera awareness in 70+ languages.
-- **Living Real-Photo Avatars**: Built-in DSLR-lit companions (Maya, Kael, Elena) plus custom photo upload, with natural breathing, gaze, and voice-synced motion.
-- **3 Native Desktop Modes**:
-  - **Floating Companion** — pinned bottom-right over your Windows apps
-  - **Mini Floating Bubble** — compact discreet floating face
-  - **Expanded Studio** — companion picker, custom photo upload, voice/language & startup settings
-- **Windows Desktop Integration**: Always-on-Top toggle, System Tray menu, `Ctrl+Shift+L` global show/hide hotkey, Start with Windows toggle, active window awareness, desktop screen snapshot, clipboard & safe URL/app launcher.
+## Download & Install (Windows 10 / 11)
+- **Primary Native Windows Installer (Recommended)**: [`Lavisto-Agent-Setup.msi`](https://github.com/parsee1-netizen/lavisto-desktop-agent/raw/main/Lavisto-Agent-Setup.msi)
+- **Backup Clean Installer**: [`Lavisto-Agent-Setup.exe`](https://github.com/parsee1-netizen/lavisto-desktop-agent/raw/main/Lavisto-Agent-Setup.exe)
+- **Checksums**: See [`SHA256SUMS.txt`](SHA256SUMS.txt) and [`version.json`](version.json)
 
-## Build From Source (Linux or Windows)
-```bash
-# 1. Bundle frontend (@google/genai WebRTC client)
-./frontend-build/node_modules/.bin/esbuild frontend-build/src/app.js --bundle --minify --platform=browser --format=iife --outfile=web/app.bundle.js
+## Highlights
+- **Real-Time Camera Vision & Natural Voice (`gemini-live-1`)**: 3 distinct voices & real-photo companions (**Maya / Fola**, **Kael / Charon**, **Elena / Leda**) + custom photo upload with crisp 1:1 facial-landmark lip-sync.
+- **Desktop Superpowers**:
+  - **Paint & Visual App Coach**: Click-through glowing canvas tracing guides, pulsing UI spotlight rings, and Follow-Me step learning.
+  - **Snip-to-Ask (`Ctrl+Shift+S`)**: Drag a box anywhere on screen to ask Lavisto about math, errors, charts, or text.
+  - **AI Art Reference Generator**: Generates painting references, pins them in a floating card, and opens in Microsoft Paint.
+  - **1-Command Desktop Routines**: Paint Mode, Work Mode, Chill Mode, plus custom routines.
+  - **Local File Finder & Reader**: Safe sandboxed search & voice Q&A across `Documents`, `Downloads`, `Desktop`, and `Pictures/Lavisto Art`.
+  - **Smart Clipboard Action Pills**: 1-click Translate, Summarize, Draft Reply, and Explain on copy.
+  - **Floating Desktop Subtitle & Live Translation Bar**: Click-through bottom-of-screen captions + real-time translation.
+  - **WASAPI PC Speaker Listening**: Mixes YouTube, lectures, and calls with your mic.
+  - **Webcam Posture & 20-20-20 Eye Coach**, **Daily Morning Voice Briefing**, **Unicode Voice Typing**, and **Windows Copilot Takeover**.
+- **Production Security, Privacy & Reliability (v2.7.0)**:
+  - Per-launch 256-bit `X-Lavisto-Token` local API authentication, loopback Host pinning, CSRF Origin blocking, and per-route rate limiting.
+  - Windows **DPAPI** / **AES-256-GCM** encrypted secret storage with **zero plaintext fallback**.
+  - **Privacy Kill-Switch (`Ctrl+Shift+P`)** that releases hardware webcam tracks (LED off) + granular Camera/Mic/Screen/Clipboard toggles + automatic masking of password managers & banking windows.
+  - Symlink-safe file sandbox, executable/secret denylist, and magic-byte upload validation.
+  - Resilient Gemini retry/backoff, circuit breaker, SHA-256 verified updates, local usage telemetry, CSV/JSON metrics export, and subscription license integration.
 
-# 2. Embed Windows icon & version info
-x86_64-w64-mingw32-windres -i resource.rc -o resource_windows_amd64.syso -O coff
+## Global Shortcuts
+| Shortcut | Action |
+| :--- | :--- |
+| `Ctrl+Shift+L` | Show / Hide Lavisto |
+| `Ctrl+Shift+Space` | Mute / Unmute Microphone |
+| `Ctrl+Shift+S` | Snip-to-Ask Region Capture |
+| `Ctrl+Shift+P` | Instant Privacy Pause (All Sensors Off) |
+| `ESC` | Instant Stop for Replay, Typing, or Demo Strokes |
 
-# 3. Compile native Windows 64-bit GUI binary
-GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -ldflags="-H=windowsgui -s -w" -o dist/LavistoAgent.exe .
+## Plans & Licensing
+- **BYOK (Free / Unlimited)**: Paste your own Google Gemini API key (stored encrypted via Windows DPAPI).
+- **Lavisto Pro & Team**: Activate a signed license key (`LAVISTO-PRO-...`) inside **Studio → Desktop → Usage, AI Reliability & Plan**.
 
-# 4. Build real Windows installer (.exe)
-makensis installer/LavistoSetup.nsi
-```
+## Documentation
+- [System Architecture](docs/ARCHITECTURE.md)
+- [Security & Privacy Model](docs/SECURITY.md)
+- [Build, Code Signing & Release Guide](docs/DEPLOYMENT_AND_SIGNING.md)
+- [Investor Metrics & Unit Economics](docs/INVESTOR_METRICS.md)

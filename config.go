@@ -3,18 +3,23 @@ package main
 import (
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 )
 
-const AppVersion = "2.6.0"
+const AppVersion = "2.7.0"
 
 type AppConfig struct {
 	APIKey                string `json:"-"`
 	APIKeyEnc             string `json:"apiKeyEnc,omitempty"`
-	LegacyAPIKey          string `json:"apiKey,omitempty"`
+	LicenseKey            string `json:"-"`
+	LicenseKeyEnc         string `json:"licenseKeyEnc,omitempty"`
+	PlanTier              string `json:"planTier"`              // "byok" | "free" | "pro" | "team"
+	LicenseEmail          string `json:"licenseEmail,omitempty"`
+	LicenseStatus         string `json:"licenseStatus,omitempty"` // "byok" | "active" | "inactive"
 	AdvisorID             string `json:"advisorId"`
 	Voice                 string `json:"voice"`
 	Language              string `json:"language"`
@@ -34,6 +39,13 @@ type AppConfig struct {
 	WellnessCoach         bool   `json:"wellnessCoach"`
 	WellnessIntervalMin   int    `json:"wellnessIntervalMin"`
 	SystemAudioEnabled    bool   `json:"systemAudioEnabled"`
+	// P0 Privacy Controls
+	PrivacyPaused         bool   `json:"privacyPaused"`
+	AllowCamera           bool   `json:"allowCamera"`
+	AllowMicrophone       bool   `json:"allowMicrophone"`
+	AllowScreenCapture    bool   `json:"allowScreenCapture"`
+	AllowClipboard        bool   `json:"allowClipboard"`
+	SensitiveWindowMask   bool   `json:"sensitiveWindowMask"`
 	Opacity               int    `json:"opacity"` // 45..100
 	AutoConnect           bool   `json:"autoConnect"`
 	CameraEnabled         bool   `json:"cameraEnabled"`
@@ -63,6 +75,8 @@ type ConfigStore struct {
 
 func defaultConfig() AppConfig {
 	return AppConfig{
+		PlanTier:              "byok",
+		LicenseStatus:         "byok",
 		AdvisorID:             "maya",
 		Voice:                 "Fola",
 		Language:              "en-US",
@@ -80,6 +94,12 @@ func defaultConfig() AppConfig {
 		WellnessCoach:         false,
 		WellnessIntervalMin:   20,
 		SystemAudioEnabled:    false,
+		PrivacyPaused:         false,
+		AllowCamera:           true,
+		AllowMicrophone:       true,
+		AllowScreenCapture:    true,
+		AllowClipboard:        true,
+		SensitiveWindowMask:   true,
 		Opacity:               100,
 		AutoConnect:           true,
 		CameraEnabled:         true,
@@ -101,8 +121,13 @@ func NewConfigStore() *ConfigStore {
 	if err != nil || baseDir == "" {
 		baseDir = "."
 	}
-	dir := filepath.Join(baseDir, "LavistoDesktopAgent")
+	return NewConfigStoreAt(filepath.Join(baseDir, "LavistoDesktopAgent"))
+}
+
+// NewConfigStoreAt initializes a ConfigStore in a specific directory (used by tests and custom setups).
+func NewConfigStoreAt(dir string) *ConfigStore {
 	_ = os.MkdirAll(dir, 0o700)
+	setSecretKeyDir(dir)
 
 	cs := &ConfigStore{
 		dir:    dir,
@@ -139,20 +164,37 @@ func (cs *ConfigStore) load() {
 			if loaded.WindowMode == "" {
 				loaded.WindowMode = "floating"
 			}
+			if loaded.PlanTier == "" {
+				loaded.PlanTier = "byok"
+			}
+			if loaded.LicenseStatus == "" {
+				loaded.LicenseStatus = "byok"
+			}
 			if loaded.Opacity < 45 || loaded.Opacity > 100 {
 				loaded.Opacity = 100
 			}
-			// Decrypt DPAPI-protected key, or auto-migrate legacy plaintext apiKey
+			// Decrypt OS-protected API key
 			if loaded.APIKeyEnc != "" {
 				if plain, err := unprotectSecret(loaded.APIKeyEnc); err == nil {
 					loaded.APIKey = strings.TrimSpace(plain)
 				}
 			}
-			if loaded.APIKey == "" && strings.TrimSpace(loaded.LegacyAPIKey) != "" {
-				loaded.APIKey = strings.TrimSpace(loaded.LegacyAPIKey)
+			// Decrypt OS-protected License key
+			if loaded.LicenseKeyEnc != "" {
+				if plain, err := unprotectSecret(loaded.LicenseKeyEnc); err == nil {
+					loaded.LicenseKey = strings.TrimSpace(plain)
+				}
+			}
+			// One-way migration from any legacy plaintext "apiKey" field; immediately scrub on disk.
+			var legacy struct {
+				APIKey string `json:"apiKey"`
+			}
+			if json.Unmarshal(data, &legacy) == nil && strings.TrimSpace(legacy.APIKey) != "" {
+				if loaded.APIKey == "" {
+					loaded.APIKey = strings.TrimSpace(legacy.APIKey)
+				}
 				migratedLegacy = true
 			}
-			loaded.LegacyAPIKey = ""
 			cs.config = loaded
 		}
 	}
@@ -172,15 +214,24 @@ func (cs *ConfigStore) load() {
 
 func (cs *ConfigStore) persistLocked() error {
 	toSave := cs.config
-	toSave.LegacyAPIKey = ""
 	if toSave.APIKey != "" {
-		if enc, err := protectSecret(toSave.APIKey); err == nil {
-			toSave.APIKeyEnc = enc
-		} else {
-			toSave.LegacyAPIKey = toSave.APIKey
+		enc, err := protectSecret(toSave.APIKey)
+		if err != nil {
+			// P0: NEVER fall back to plaintext API key storage!
+			return fmt.Errorf("secure API key encryption failed (plaintext storage is disabled): %w", err)
 		}
+		toSave.APIKeyEnc = enc
 	} else {
 		toSave.APIKeyEnc = ""
+	}
+	if toSave.LicenseKey != "" {
+		enc, err := protectSecret(toSave.LicenseKey)
+		if err != nil {
+			return fmt.Errorf("secure license key encryption failed: %w", err)
+		}
+		toSave.LicenseKeyEnc = enc
+	} else {
+		toSave.LicenseKeyEnc = ""
 	}
 	data, err := json.MarshalIndent(toSave, "", "  ")
 	if err != nil {
@@ -194,7 +245,7 @@ func (cs *ConfigStore) Get() AppConfig {
 	defer cs.mu.RUnlock()
 	c := cs.config
 	c.APIKeyEnc = ""
-	c.LegacyAPIKey = ""
+	c.LicenseKeyEnc = ""
 	return c
 }
 
@@ -203,6 +254,7 @@ func (cs *ConfigStore) Update(fn func(*AppConfig)) error {
 	defer cs.mu.Unlock()
 	fn(&cs.config)
 	cs.config.APIKey = strings.TrimSpace(cs.config.APIKey)
+	cs.config.LicenseKey = strings.TrimSpace(cs.config.LicenseKey)
 	if cs.config.Opacity < 45 {
 		cs.config.Opacity = 45
 	}
@@ -222,6 +274,9 @@ func (cs *ConfigStore) SaveCustomAvatar(dataURL string) error {
 	}
 	decoded, err := base64.StdEncoding.DecodeString(raw)
 	if err != nil {
+		return fmt.Errorf("invalid base64 avatar image: %w", err)
+	}
+	if err := ValidateAvatarBytes(decoded); err != nil {
 		return err
 	}
 	if err := os.WriteFile(cs.avatar, decoded, 0o600); err != nil {
