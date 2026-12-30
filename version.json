@@ -1,9 +1,9 @@
 {
   "authenticodeSigned": false,
-  "downloadUrl": "https://github.com/parsee1-netizen/lavisto-desktop-agent/releases/download/v2.8.0/Lavisto-Agent-Setup.msi",
+  "downloadUrl": "https://github.com/parsee1-netizen/lavisto-desktop-agent/releases/download/v2.8.1/Lavisto-Agent-Setup.msi",
   "exeSha256": "0e46251bd126dfb7c48bcd875693b71913034e6b5d091159cef047d864fe69f0",
-  "notes": "v2.8.0 Full Production Upgrade (Stages 1-7): hardened loopback API \u0026 Windows DPAPI vault, explicit privacy consent + Ctrl+Shift+X Emergency Stop, half-open circuit breaker \u0026 conversation continuity, multi-monitor snap \u0026 tray lifecycle, 44 KiB WebRTC vision dedup + 20+ multilingual voice, privacy-filtered Follow-Me workflow learning, enforced commercial quotas \u0026 /api/account licensing, mandatory SHA-256 verified updates, and Go 1.26.12 (0 CVEs).",
+  "notes": "v2.8.1 Maintenance \u0026 Windows Reliability Release: fixes Windows local-file sandbox false positives on parent profile paths (IsSafeUserFilePath / SearchLocalFiles / read-file), adds native windows-latest Go test verification in CI (51/51 passing), and keeps Ed25519-signed updates and SHA-256 checksums synced automatically.",
   "sha256": "84576ddb11b0f7a52cb954520183c341781f730cd75dbf4db03e22bccf792f3e",
-  "signature": "4PAl+ZR2BhPXQbfqt54+5Gla/e9ToPb+TpeB+zN8Mi/lyJAtgSg3FXZK6HXTeON1vLZm68gzEsYHJZJ2JwmgDA==",
-  "version": "2.8.0"
+  "signature": "YRxiHtS8Vc/0wUhvl9oyCUK9P+1lDU0c+7/ssrCfJO5Mwmit+a7EKrwLafxfKvlrHslaSOEIpal/qyrWjyvWCw==",
+  "version": "2.8.1"
 }

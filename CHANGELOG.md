@@ -2,6 +2,13 @@
 
 All notable changes to **Lavisto Desktop Agent** are documented in this file.
 
+## [2.8.1] — 2026-12-30
+
+### Bug Fixes & Release Infrastructure
+- **Windows Local File Sandbox Fix**: Fixed a false-positive path block in `IsSafeUserFilePath`, `SearchLocalFiles`, and `/api/desktop/read-file` where ancestor directories above the user's allowed root (`Documents`, `Downloads`, `Desktop`, `Pictures/Lavisto Art`) matching a blocked segment (such as `AppData` or custom Windows profile paths) could reject valid user files. Sensitive-segment and filename checks now evaluate strictly relative to the verified user root.
+- **Native Windows CI Verification**: Added native `windows-latest` `go vet` and full 51-test Go test execution (`go test -v -count=1 ./...`) to `.github/workflows/release-signed.yml`, plus Windows `USERPROFILE` and file-mode compatibility fixes across the test suite.
+- **Automated Release Metadata Sync**: Verified automated syncing of published Windows installer `SHA256SUMS.txt` and Ed25519-signed `version.json` back to `main` on every `v*` release tag.
+
 ## [2.8.0] — 2026-12-30
 
 ### Stage 1 — Security & Privacy Hardening

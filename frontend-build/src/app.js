@@ -4526,7 +4526,7 @@ async function boot() {
   try {
     const data = await api("/api/config");
     state.config = data.config;
-    state.version = data.version || "2.8.0";
+    state.version = data.version || "2.8.1";
     state.advisors = data.advisors || [];
     state.hasApiKey = !!data.hasApiKey;
     state.maskedKey = data.maskedKey || "";

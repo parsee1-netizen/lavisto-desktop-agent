@@ -8,7 +8,7 @@ SetCompressor zlib
 !define APP_NAME "Lavisto Desktop Agent"
 !define APP_EXE "LavistoAgent.exe"
 !define APP_PUBLISHER "Lavisto"
-!define APP_VERSION "2.8.0"
+!define APP_VERSION "2.8.1"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\LavistoDesktopAgent"
 !define RUN_KEY "Software\Microsoft\Windows\CurrentVersion\Run"
 
@@ -18,7 +18,7 @@ InstallDir "$LOCALAPPDATA\Lavisto Desktop Agent"
 InstallDirRegKey HKCU "${UNINSTALL_KEY}" "InstallLocation"
 RequestExecutionLevel user
 
-VIProductVersion "2.8.0.0"
+VIProductVersion "2.8.1.0"
 VIAddVersionKey "ProductName" "${APP_NAME}"
 VIAddVersionKey "CompanyName" "${APP_PUBLISHER}"
 VIAddVersionKey "FileDescription" "${APP_NAME} Installer"

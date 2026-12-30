@@ -1,4 +1,4 @@
-# Lavisto Desktop Agent (v2.8.0)
+# Lavisto Desktop Agent (v2.8.1)
 
 Native Windows 10/11 (x64) desktop AI companion that sees you continuously via webcam, speaks in real time via Gemini Live WebRTC, coaches you visually inside apps like Microsoft Paint, and runs securely inside your desktop.
 
@@ -19,7 +19,7 @@ Native Windows 10/11 (x64) desktop AI companion that sees you continuously via w
   - **Floating Desktop Subtitle & Live Translation Bar**: Click-through bottom-of-screen captions + real-time translation.
   - **WASAPI PC Speaker Listening**: Mixes YouTube, lectures, and calls with your mic.
   - **Webcam Posture & 20-20-20 Eye Coach**, **Daily Morning Voice Briefing**, **Unicode Voice Typing**, and **Windows Copilot Takeover**.
-- **Production Security, Privacy & Commercial Readiness (v2.8.0)**:
+- **Production Security, Privacy & Commercial Readiness (v2.8.1)**:
   - Per-launch 256-bit `X-Lavisto-Token` local API authentication delivered solely to WebView2, loopback Host pinning, strict Origin/CSRF blocking, and per-route rate limiting.
   - Windows **DPAPI** (`CRYPTPROTECT_UI_FORBIDDEN`) encrypted secret storage with atomic `0600` writes, safe legacy migration, and **zero plaintext fallback** (fails securely on unsupported OSes).
   - **Privacy Kill-Switch (`Ctrl+Shift+P`)**, **Global Automation Emergency Stop (`Ctrl+Shift+X`)**, explicit consent gates for screen/clipboard/automation, `428` confirmation dialogs for consequential actions, sensitive window masking, and redacted `audit.json`.

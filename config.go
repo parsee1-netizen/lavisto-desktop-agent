@@ -13,7 +13,7 @@ import (
 	"sync"
 )
 
-const AppVersion = "2.8.0"
+const AppVersion = "2.8.1"
 
 var (
 	// ErrUnsupportedSecretStorage is returned on operating systems without
