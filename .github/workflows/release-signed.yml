@@ -1,10 +1,16 @@
-name: Build, Test & Sign Windows Release
+name: Build, Test, Sign & Publish Windows Release
 
 on:
   push:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      require_authenticode:
+        description: "Fail build if Authenticode Windows code signing certificate is not configured"
+        required: false
+        default: "false"
+        type: boolean
 
 permissions:
   contents: write
@@ -56,35 +62,66 @@ jobs:
           GOOS: windows
           GOARCH: amd64
           CGO_ENABLED: "0"
+          UPDATE_PUBKEY: ${{ secrets.LAVISTO_UPDATE_PUBKEY_B64 }}
+          LICENSE_PUBKEY: ${{ secrets.LAVISTO_LICENSE_PUBKEY_B64 }}
         run: |
           mkdir -Force dist | Out-Null
           if (Get-Command windres -ErrorAction SilentlyContinue) {
             windres -i resource.rc -o resource_windows_amd64.syso -O coff
           }
-          go build -ldflags="-H=windowsgui" -o dist/LavistoAgent.exe .
+          $ldflags = "-H=windowsgui"
+          if ($env:UPDATE_PUBKEY -and $env:UPDATE_PUBKEY.Trim().Length -gt 0) {
+            $ldflags += " -X main.releaseManifestPubKeyB64=$($env:UPDATE_PUBKEY.Trim())"
+          }
+          if ($env:LICENSE_PUBKEY -and $env:LICENSE_PUBKEY.Trim().Length -gt 0) {
+            $ldflags += " -X main.licenseVerifyPubKeyB64=$($env:LICENSE_PUBKEY.Trim())"
+          }
+          go build -ldflags="$ldflags" -o dist/LavistoAgent.exe .
       - name: Package MSI and EXE installers
         run: |
           candle.exe -arch x64 installer/LavistoSetup.wxs -o dist/LavistoSetup.wixobj
           light.exe -o dist/Lavisto-Agent-Setup.msi dist/LavistoSetup.wixobj
           makensis.exe /V2 installer/LavistoSetup.nsi
-      - name: Authenticode Code Sign (if configured) & Generate SHA256SUMS
+      - name: Authenticode Code Sign via Azure Trusted Signing (if configured)
+        if: ${{ secrets.AZURE_TENANT_ID != '' && secrets.AZURE_TRUSTED_SIGNING_ENDPOINT != '' }}
+        uses: azure/trusted-signing-action@v0.5.1
+        with:
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          endpoint: ${{ secrets.AZURE_TRUSTED_SIGNING_ENDPOINT }}
+          trusted-signing-account-name: ${{ secrets.AZURE_TRUSTED_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ secrets.AZURE_TRUSTED_SIGNING_CERT_PROFILE }}
+          files-folder: dist
+          files-folder-filter: exe,msi
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+      - name: Authenticode Code Sign (PFX fallback), Generate SHA256SUMS & Sign version.json (Ed25519)
         env:
           SIGN_PFX_BASE64: ${{ secrets.WINDOWS_SIGNING_CERT_PFX_B64 }}
           SIGN_PFX_PASSWORD: ${{ secrets.WINDOWS_SIGNING_CERT_PASSWORD }}
+          LAVISTO_UPDATE_PRIVATE_KEY_B64: ${{ secrets.LAVISTO_UPDATE_PRIVATE_KEY_B64 }}
+          LAVISTO_UPDATE_PUBKEY_B64: ${{ secrets.LAVISTO_UPDATE_PUBKEY_B64 }}
+          AZURE_USED: ${{ secrets.AZURE_TENANT_ID != '' && secrets.AZURE_TRUSTED_SIGNING_ENDPOINT != '' }}
+          REQUIRE_SIGNING: ${{ inputs.require_authenticode }}
         run: |
           $ver = (Get-Content version.json -Raw | ConvertFrom-Json).version
-          if ($env:SIGN_PFX_BASE64 -and $env:SIGN_PFX_BASE64.Trim().Length -gt 0) {
+          if ($env:SIGN_PFX_BASE64 -and $env:SIGN_PFX_BASE64.Trim().Length -gt 0 -and $env:AZURE_USED -ne "true") {
             [IO.File]::WriteAllBytes("$env:TEMP\signing.pfx", [Convert]::FromBase64String($env:SIGN_PFX_BASE64))
             $env:SIGN_PFX_PATH = "$env:TEMP\signing.pfx"
           }
           try {
-            .\scripts\sign-release.ps1 -Version $ver
+            $scriptArgs = @("-Version", $ver)
+            if ($env:AZURE_USED -eq "true") { $scriptArgs += "-AlreadySigned" }
+            if ($env:REQUIRE_SIGNING -eq "true") { $scriptArgs += "-RequireSigning" }
+            .\scripts\sign-release.ps1 @scriptArgs
           } finally {
             if (Test-Path "$env:TEMP\signing.pfx") {
               Remove-Item "$env:TEMP\signing.pfx" -Force
             }
           }
-      - name: Upload release artifacts
+      - name: Upload workflow build artifacts
         uses: actions/upload-artifact@v4
         with:
           name: lavisto-windows-release
@@ -93,3 +130,16 @@ jobs:
             dist/Lavisto-Agent-Setup.exe
             SHA256SUMS.txt
             version.json
+      - name: Publish GitHub Release (on v* tag pushes)
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          if (gh release view $tag 2>$null) {
+            gh release upload $tag dist/Lavisto-Agent-Setup.msi dist/Lavisto-Agent-Setup.exe SHA256SUMS.txt version.json --clobber
+          } else {
+            gh release create $tag dist/Lavisto-Agent-Setup.msi dist/Lavisto-Agent-Setup.exe SHA256SUMS.txt version.json `
+              --title "Lavisto Desktop Agent $tag" `
+              --notes-file CHANGELOG.md
+          }

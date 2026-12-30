@@ -1392,11 +1392,7 @@ func TestUsageTrackingAndSubscriptions(t *testing.T) {
 	}
 
 	// Subscription license activation (invalid vs valid Ed25519-signed key)
-	licPub, licPriv, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatalf("failed generating test Ed25519 keypair: %v", err)
-	}
-	t.Setenv("LAVISTO_LICENSE_PUBKEY_B64", base64.StdEncoding.EncodeToString(licPub))
+	_, licPriv := setupTestEd25519LicenseKeypair(t)
 
 	badSub := doAuthReq(handler, http.MethodPost, "/api/subscription/activate", tok, map[string]string{
 		"licenseKey": "LAVISTO-PRO-FAKE1234-00000000",

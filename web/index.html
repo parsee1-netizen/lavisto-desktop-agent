@@ -46,6 +46,64 @@
     </div>
   </div>
 
+  <!-- First-Run Privacy & Sensor Consent Screen -->
+  <div id="first-run-privacy-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="onboard-privacy-title">
+    <div class="modal-card consent-card">
+      <div class="consent-head">
+        <span class="consent-shield" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12l2 2 4-4"/></svg>
+        </span>
+        <div>
+          <h2 id="onboard-privacy-title">Choose Your Privacy Settings First</h2>
+          <p class="muted">Nothing turns on or connects to Google until you decide. You can change any toggle or press <strong>Ctrl+Shift+P</strong> anytime.</p>
+        </div>
+      </div>
+
+      <div style="display:flex;flex-direction:column;gap:8px;margin:12px 0;">
+        <label class="toggle-row">
+          <span>
+            <strong>Allow Camera Vision</strong>
+            <small>Off by default · Lets your companion see you through your webcam</small>
+          </span>
+          <input type="checkbox" id="onboard-camera" />
+        </label>
+        <label class="toggle-row">
+          <span>
+            <strong>Allow Microphone</strong>
+            <small>Lets you talk hands-free with real-time voice</small>
+          </span>
+          <input type="checkbox" id="onboard-mic" checked />
+        </label>
+        <label class="toggle-row">
+          <span>
+            <strong>Allow Screen Sharing (with Private-Window Blur)</strong>
+            <small>Password managers, banks &amp; Never-Watch apps are automatically blurred</small>
+          </span>
+          <input type="checkbox" id="onboard-screen" />
+        </label>
+        <label class="toggle-row">
+          <span>
+            <strong>Auto-Connect Live Session on Startup</strong>
+            <small>Off by default · Keep off to connect only when you click Go Live</small>
+          </span>
+          <input type="checkbox" id="onboard-autoconnect" />
+        </label>
+        <label class="toggle-row">
+          <span>
+            <strong>Ask Before AI Reads Files, Clipboard, or Opens Links</strong>
+            <small>Recommended · Protects against prompt-injection attacks</small>
+          </span>
+          <input type="checkbox" id="onboard-confirm-ai" checked />
+        </label>
+      </div>
+
+      <div class="modal-actions">
+        <button id="btn-onboard-save" class="btn-primary" type="button">Save Privacy Choices &amp; Continue</button>
+        <button id="btn-onboard-all-off" class="btn-ghost" type="button">Keep All Sensors Off</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Explicit Privacy & Automation Consent Modal -->
   <div id="consent-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="consent-title">
     <div class="modal-card consent-card">
@@ -437,6 +495,22 @@
           </div>
 
           <div class="studio-section">
+            <div class="section-head">
+              <h3>Paint Lesson Recaps (Before &amp; After)</h3>
+              <span class="tiny muted" id="lesson-count">0 saved</span>
+            </div>
+            <div class="input-row">
+              <input id="lesson-subject-input" type="text" placeholder="What are we painting? (e.g. Sunset mountain)" />
+              <button id="btn-lesson-start" class="btn-ghost" type="button">Start Lesson</button>
+              <button id="btn-lesson-finish" class="btn-primary hidden" type="button" style="height:32px;padding:0 10px;font-size:11.5px;">Save Recap</button>
+            </div>
+            <div id="lesson-active-banner" class="tiny muted hidden" style="margin-top:5px;">Recording coaching steps &amp; canvas progress...</div>
+            <div class="item-list" id="lesson-recap-list" style="margin-top:8px;">
+              <div class="tiny muted">Start a Paint lesson to capture before/after pictures and coaching steps so you can practice again.</div>
+            </div>
+          </div>
+
+          <div class="studio-section">
             <h3>Local File Finder (Docs, Downloads, Desktop)</h3>
             <form id="file-search-form" class="input-row">
               <input id="file-search-input" type="text" placeholder="Search PDF, invoice, screenshot..." />
@@ -543,10 +617,17 @@
             </label>
             <label class="toggle-row">
               <span>
-                <strong>Auto-Mask Password Managers &amp; Banking</strong>
-                <small>Automatically blocks screen &amp; clipboard on 1Password, Bitwarden, InPrivate &amp; banking</small>
+                <strong>Auto-Mask &amp; Blur Private Windows</strong>
+                <small>Blurs password managers, banking &amp; Never-Watch apps inside screenshots even when not in focus</small>
               </span>
               <input type="checkbox" id="toggle-sensitive-mask" checked />
+            </label>
+            <label class="toggle-row">
+              <span>
+                <strong>Ask Before AI Reads Files, Clipboard, or Opens Links</strong>
+                <small>Protects against prompt-injection data leaks by requiring your click before AI tool actions</small>
+              </span>
+              <input type="checkbox" id="toggle-confirm-ai-actions" checked />
             </label>
             <div style="margin-top:6px;">
               <label class="field-label" for="input-never-watch">Never Watch These Apps (Blocks Screen, Clipboard, Learning &amp; Automation)</label>
@@ -565,6 +646,24 @@
             </div>
             <div id="audit-log-list" class="audit-log-list" aria-label="Recent security and automation audit log">
               <div class="tiny muted">No automation or security events recorded yet.</div>
+            </div>
+          </div>
+
+          <div class="studio-section">
+            <div class="section-head">
+              <h3>What Was Sent to Google (Live Transparency)</h3>
+              <span class="tiny muted" id="sent-counts-bar">0 sent</span>
+            </div>
+            <div class="chip-row" style="margin-bottom:6px;">
+              <button class="chip-btn sent-filter-btn active" type="button" data-sent-filter="all">All</button>
+              <button class="chip-btn sent-filter-btn" type="button" data-sent-filter="screenshot">Screenshots</button>
+              <button class="chip-btn sent-filter-btn" type="button" data-sent-filter="file">Files</button>
+              <button class="chip-btn sent-filter-btn" type="button" data-sent-filter="clipboard">Clipboard</button>
+              <button id="btn-refresh-sent" class="chip-btn" type="button">Refresh</button>
+              <button id="btn-clear-sent" class="chip-btn" type="button">Clear</button>
+            </div>
+            <div id="sent-log-list" class="audit-log-list" aria-label="Live log of screenshots, files, and clipboard text sent to Google">
+              <div class="tiny muted">Nothing has been sent to Google yet.</div>
             </div>
           </div>
 

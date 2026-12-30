@@ -168,9 +168,7 @@ func (r *RoutineStore) Add(rt DesktopRoutine) DesktopRoutine {
 	if rt.Name == "" {
 		rt.Name = "My Routine"
 	}
-	if len(rt.Name) > 80 {
-		rt.Name = rt.Name[:80]
-	}
+	rt.Name = TruncateRunes(rt.Name, 80, "")
 	if rt.ID == "" {
 		rt.ID = fmt.Sprintf("rt_%d", time.Now().UnixNano())
 	}

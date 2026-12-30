@@ -3,9 +3,9 @@
 Native Windows 10/11 (x64) desktop AI companion that sees you continuously via webcam, speaks in real time via Gemini Live WebRTC, coaches you visually inside apps like Microsoft Paint, and runs securely inside your desktop.
 
 ## Download & Install (Windows 10 / 11)
-- **Primary Native Windows Installer (Recommended)**: [`Lavisto-Agent-Setup.msi`](https://github.com/parsee1-netizen/lavisto-desktop-agent/raw/main/Lavisto-Agent-Setup.msi)
-- **Backup Clean Installer**: [`Lavisto-Agent-Setup.exe`](https://github.com/parsee1-netizen/lavisto-desktop-agent/raw/main/Lavisto-Agent-Setup.exe)
-- **Checksums**: See [`SHA256SUMS.txt`](SHA256SUMS.txt) and [`version.json`](version.json)
+- **Primary Native Windows Installer (Recommended)**: [`Lavisto-Agent-Setup.msi`](https://github.com/parsee1-netizen/lavisto-desktop-agent/releases/latest/download/Lavisto-Agent-Setup.msi)
+- **Backup Clean Installer**: [`Lavisto-Agent-Setup.exe`](https://github.com/parsee1-netizen/lavisto-desktop-agent/releases/latest/download/Lavisto-Agent-Setup.exe)
+- **All Releases & Checksums**: [GitHub Releases](https://github.com/parsee1-netizen/lavisto-desktop-agent/releases), [`SHA256SUMS.txt`](SHA256SUMS.txt), and Ed25519-signed [`version.json`](version.json)
 
 ## Highlights
 - **Real-Time Camera Vision & Multilingual Voice (`gemini-live-1`)**: 3 distinct voices & real-photo companions (**Maya / Fola**, **Kael / Charon**, **Elena / Leda**) + custom photo upload with crisp 1:1 facial-landmark lip-sync, `auto` + 20 BCP-47 languages, configurable voice sensitivity, hot-unplug mic recovery, and WebRTC-fit JPEG screen deduplication.

@@ -35,12 +35,16 @@ func (h *LinuxDevHost) SnapWindow(corner string)    { log.Printf("[dev] SnapWind
 func (h *LinuxDevHost) SetStartMinimized(minimized bool) {
 	log.Printf("[dev] SetStartMinimized(%v)", minimized)
 }
-func (h *LinuxDevHost) StartDrag()                      {}
-func (h *LinuxDevHost) HideToTray()                     { log.Printf("[dev] HideToTray()") }
-func (h *LinuxDevHost) Quit()                           { os.Exit(0) }
-func (h *LinuxDevHost) GetActiveWindow() string         { return "Lavisto Desktop Agent (Preview)" }
-func (h *LinuxDevHost) GetActiveAppName() string        { return "DemoApp" }
-func (h *LinuxDevHost) IsMeetingActive() (bool, string) { return false, "" }
+func (h *LinuxDevHost) StartDrag()                              {}
+func (h *LinuxDevHost) HideToTray()                             { log.Printf("[dev] HideToTray()") }
+func (h *LinuxDevHost) Quit()                                   { os.Exit(0) }
+func (h *LinuxDevHost) GetActiveWindow() string                 { return "Lavisto Desktop Agent (Preview)" }
+func (h *LinuxDevHost) GetActiveAppName() string                { return "DemoApp" }
+func (h *LinuxDevHost) IsMeetingActive() (bool, string)         { return false, "" }
+func (h *LinuxDevHost) ListVisibleWindows() []VisibleWindowInfo { return nil }
+func (h *LinuxDevHost) SyncWebViewPermissions(cfg AppConfig) {
+	log.Printf("[dev] SyncWebViewPermissions(onboarded=%v, paused=%v, cam=%v, mic=%v)", cfg.PrivacyOnboardingCompleted, cfg.PrivacyPaused, cfg.AllowCamera, cfg.AllowMicrophone)
+}
 
 func (h *LinuxDevHost) WatchUserSteps(stopCh <-chan struct{}, onStep func(RecordedAction)) {
 	// Emit 2 simulated preview steps so local Linux tests can verify Follow-Me distillation

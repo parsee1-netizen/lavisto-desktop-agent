@@ -26,8 +26,8 @@ var embeddedWeb embed.FS
 
 const (
 	githubRepo       = "parsee1-netizen/lavisto-desktop-agent"
-	updateVersionURL = "https://raw.githubusercontent.com/parsee1-netizen/lavisto-desktop-agent/main/version.json"
-	installerRawURL  = "https://github.com/parsee1-netizen/lavisto-desktop-agent/raw/main/Lavisto-Agent-Setup.msi"
+	updateVersionURL = "https://github.com/parsee1-netizen/lavisto-desktop-agent/releases/latest/download/version.json"
+	installerRawURL  = "https://github.com/parsee1-netizen/lavisto-desktop-agent/releases/latest/download/Lavisto-Agent-Setup.msi"
 )
 
 type Server struct {
@@ -37,6 +37,8 @@ type Server struct {
 	routines                 *RoutineStore
 	usage                    *UsageStore
 	audit                    *AuditStore
+	sent                     *TransparencyLog
+	lessons                  *LessonStore
 	ai                       *AIReliabilityTracker
 	host                     DesktopHost
 	http                     *http.Client
@@ -52,11 +54,20 @@ type Server struct {
 	clipMu                   sync.Mutex
 	lastClipHash             string
 	clipInit                 bool
+	taintedClipHashes        map[string]time.Time
 	stateMu                  sync.Mutex
 	activeScreenCaptures     int
 	lastScreenCapture        time.Time
 	emergencyStopped         bool
 	lastEmergencyStop        time.Time
+}
+
+type VisibleWindowLister interface {
+	ListVisibleWindows() []VisibleWindowInfo
+}
+
+type WebViewPermissionSyncer interface {
+	SyncWebViewPermissions(cfg AppConfig)
 }
 
 type DesktopHost interface {
@@ -145,8 +156,12 @@ func NewServer(store *ConfigStore, assistant *AssistantStore, workflows *Workflo
 		usage = NewUsageStore(store.Dir())
 	}
 	var auditStore *AuditStore
+	var sentLog *TransparencyLog
+	var lessonStore *LessonStore
 	if store != nil {
 		auditStore = NewAuditStore(store.Dir())
+		sentLog = NewTransparencyLog(store.Dir())
+		lessonStore = NewLessonStore(store.Dir())
 	}
 	if workflows != nil && store != nil {
 		workflows.SetNeverWatchProvider(func() []string {
@@ -154,20 +169,23 @@ func NewServer(store *ConfigStore, assistant *AssistantStore, workflows *Workflo
 		})
 	}
 	return &Server{
-		store:          store,
-		assistant:      assistant,
-		workflows:      workflows,
-		routines:       routines,
-		usage:          usage,
-		audit:          auditStore,
-		ai:             globalAIReliability,
-		host:           host,
-		http:           &http.Client{Timeout: 45 * time.Second},
-		geminiBaseURL:  "https://generativelanguage.googleapis.com",
-		sessionToken:   tok,
-		expectedHost:   strings.TrimSpace(expectedHost),
-		expectedOrigin: strings.TrimSpace(expectedOrigin),
-		limiter:        NewRateLimiter(),
+		store:             store,
+		assistant:         assistant,
+		workflows:         workflows,
+		routines:          routines,
+		usage:             usage,
+		audit:             auditStore,
+		sent:              sentLog,
+		lessons:           lessonStore,
+		ai:                globalAIReliability,
+		host:              host,
+		http:              &http.Client{Timeout: 45 * time.Second},
+		geminiBaseURL:     "https://generativelanguage.googleapis.com",
+		sessionToken:      tok,
+		expectedHost:      strings.TrimSpace(expectedHost),
+		expectedOrigin:    strings.TrimSpace(expectedOrigin),
+		limiter:           NewRateLimiter(),
+		taintedClipHashes: make(map[string]time.Time),
 	}, nil
 }
 
@@ -207,12 +225,13 @@ func (s *Server) Handler() http.Handler {
 		fileServer.ServeHTTP(w, r)
 	})
 
-	// Core config, Privacy, Emergency Stop & Audit Log
+	// Core config, Privacy, Emergency Stop, Audit & Transparency Log
 	mux.HandleFunc("/api/health", s.handleHealth)
 	mux.HandleFunc("/api/config", s.handleConfig)
 	mux.HandleFunc("/api/privacy", s.handlePrivacy)
 	mux.HandleFunc("/api/automation/emergency-stop", s.handleEmergencyStop)
 	mux.HandleFunc("/api/audit", s.handleAuditLog)
+	mux.HandleFunc("/api/transparency/sent", s.handleTransparencySent)
 	mux.HandleFunc("/api/avatar/upload", s.handleAvatarUpload)
 	mux.HandleFunc("/api/live/test-key", s.handleTestKey)
 	mux.HandleFunc("/api/live/session", s.handleLiveSession)
@@ -249,13 +268,18 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/reminders/due", s.handleDueReminders)
 	mux.HandleFunc("/api/notes", s.handleNotes)
 
-	// Follow-Me App Learning, Paint Coach, Voice Typing, File Q&A, Routines, Files & Art Ref
+	// Follow-Me App Learning, Paint Coach, Lesson Recaps, Voice Typing, File Q&A, Routines, Files & Art Ref
 	mux.HandleFunc("/api/learn/start", s.handleLearnStart)
 	mux.HandleFunc("/api/learn/stop", s.handleLearnStop)
 	mux.HandleFunc("/api/learn/status", s.handleLearnStatus)
 	mux.HandleFunc("/api/workflows", s.handleWorkflows)
 	mux.HandleFunc("/api/workflows/replay", s.handleWorkflowReplay)
 	mux.HandleFunc("/api/workflows/stop-replay", s.handleWorkflowStopReplay)
+	mux.HandleFunc("/api/lessons", s.handleLessons)
+	mux.HandleFunc("/api/lessons/start", s.handleLessonStart)
+	mux.HandleFunc("/api/lessons/step", s.handleLessonStep)
+	mux.HandleFunc("/api/lessons/finish", s.handleLessonFinish)
+	mux.HandleFunc("/api/lessons/image", s.handleLessonImage)
 	mux.HandleFunc("/api/desktop/vision-point", s.handleVisionPoint)
 	mux.HandleFunc("/api/desktop/vision-click", s.handleVisionClick)
 	mux.HandleFunc("/api/desktop/canvas-guide", s.handleCanvasGuide)
@@ -335,6 +359,9 @@ func (s *Server) RecoveryNotice() string {
 	}
 	if s.usage != nil && s.usage.Recovered() {
 		parts = append(parts, "usage")
+	}
+	if s.lessons != nil && s.lessons.Recovered() {
+		parts = append(parts, "lessons")
 	}
 	if len(parts) == 0 {
 		return ""
@@ -476,6 +503,12 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 		}
 		if v, ok := patch["systemAudioEnabled"].(bool); ok {
 			c.SystemAudioEnabled = v
+		}
+		if v, ok := patch["privacyOnboardingCompleted"].(bool); ok {
+			c.PrivacyOnboardingCompleted = v
+		}
+		if v, ok := patch["confirmAIActions"].(bool); ok {
+			c.ConfirmAIActions = v
 		}
 		if v, ok := patch["privacyPaused"].(bool); ok {
 			c.PrivacyPaused = v
@@ -644,6 +677,9 @@ func enforceConsentInvariants(c *AppConfig) {
 }
 
 func (s *Server) syncAutomationAndPrivacyEffects(cfg AppConfig, patch map[string]any) {
+	if syncer, ok := s.host.(WebViewPermissionSyncer); ok {
+		syncer.SyncWebViewPermissions(cfg)
+	}
 	if cfg.PrivacyPaused {
 		s.workflows.StopReplay()
 		s.workflows.CancelLearning()
@@ -830,24 +866,29 @@ func (s *Server) handlePrivacy(w http.ResponseWriter, r *http.Request) {
 			neverWatch = []string{}
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":                      true,
-			"privacyPaused":           cfg.PrivacyPaused,
-			"allowCamera":             cfg.AllowCamera,
-			"allowMicrophone":         cfg.AllowMicrophone,
-			"allowScreenCapture":      cfg.AllowScreenCapture,
-			"allowClipboard":          cfg.AllowClipboard,
-			"sensitiveWindowMask":     cfg.SensitiveWindowMask,
-			"neverWatchApps":          neverWatch,
-			"screenMonitorConsent":    cfg.ScreenMonitorConsent,
-			"clipboardMonitorConsent": cfg.ClipboardMonitorConsent,
-			"automationConsent":       cfg.AutomationConsent,
-			"allowUIControl":          cfg.AllowUIControl,
-			"continuousScreenWatch":   cfg.ContinuousScreenWatch,
-			"smartClipboard":          cfg.SmartClipboard,
-			"screenCaptureActive":     s.screenCaptureActive(cfg),
-			"emergencyStopped":        s.IsEmergencyStopped(),
-			"sensitiveActive":         sensitive,
-			"sensitiveApp":            label,
+			"ok":                         true,
+			"privacyOnboardingCompleted": cfg.PrivacyOnboardingCompleted,
+			"confirmAIActions":           cfg.ConfirmAIActions,
+			"autoConnect":                cfg.AutoConnect,
+			"cameraEnabled":              cfg.CameraEnabled,
+			"micEnabled":                 cfg.MicEnabled,
+			"privacyPaused":              cfg.PrivacyPaused,
+			"allowCamera":                cfg.AllowCamera,
+			"allowMicrophone":            cfg.AllowMicrophone,
+			"allowScreenCapture":         cfg.AllowScreenCapture,
+			"allowClipboard":             cfg.AllowClipboard,
+			"sensitiveWindowMask":        cfg.SensitiveWindowMask,
+			"neverWatchApps":             neverWatch,
+			"screenMonitorConsent":       cfg.ScreenMonitorConsent,
+			"clipboardMonitorConsent":    cfg.ClipboardMonitorConsent,
+			"automationConsent":          cfg.AutomationConsent,
+			"allowUIControl":             cfg.AllowUIControl,
+			"continuousScreenWatch":      cfg.ContinuousScreenWatch,
+			"smartClipboard":             cfg.SmartClipboard,
+			"screenCaptureActive":        s.screenCaptureActive(cfg),
+			"emergencyStopped":           s.IsEmergencyStopped(),
+			"sensitiveActive":            sensitive,
+			"sensitiveApp":               label,
 		})
 		return
 	}
@@ -866,6 +907,21 @@ func (s *Server) handlePrivacy(w http.ResponseWriter, r *http.Request) {
 	}
 	neverWatchUpdated := false
 	if err := s.store.Update(func(c *AppConfig) {
+		if v, ok := patch["privacyOnboardingCompleted"].(bool); ok {
+			c.PrivacyOnboardingCompleted = v
+		}
+		if v, ok := patch["confirmAIActions"].(bool); ok {
+			c.ConfirmAIActions = v
+		}
+		if v, ok := patch["autoConnect"].(bool); ok {
+			c.AutoConnect = v
+		}
+		if v, ok := patch["cameraEnabled"].(bool); ok {
+			c.CameraEnabled = v
+		}
+		if v, ok := patch["micEnabled"].(bool); ok {
+			c.MicEnabled = v
+		}
 		if v, ok := patch["privacyPaused"].(bool); ok {
 			c.PrivacyPaused = v
 		}
@@ -1737,6 +1793,75 @@ func (s *Server) handleActiveWindow(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"title": title})
 }
 
+func clipboardContentHash(trimmed string) string {
+	sum := sha256.Sum256([]byte(trimmed))
+	return hex.EncodeToString(sum[:16])
+}
+
+func (s *Server) taintClipboardHashLocked(h string) {
+	if h == "" {
+		return
+	}
+	if s.taintedClipHashes == nil {
+		s.taintedClipHashes = make(map[string]time.Time)
+	}
+	now := time.Now()
+	s.taintedClipHashes[h] = now
+	if len(s.taintedClipHashes) > 64 {
+		cutoff := now.Add(-30 * time.Minute)
+		for k, ts := range s.taintedClipHashes {
+			if ts.Before(cutoff) {
+				delete(s.taintedClipHashes, k)
+			}
+		}
+	}
+}
+
+func (s *Server) isClipboardHashTaintedLocked(h string) bool {
+	if h == "" || s.taintedClipHashes == nil {
+		return false
+	}
+	ts, ok := s.taintedClipHashes[h]
+	if !ok {
+		return false
+	}
+	if time.Since(ts) > 2*time.Hour {
+		delete(s.taintedClipHashes, h)
+		return false
+	}
+	return true
+}
+
+// captureRedactedMonitorJPEG captures the active monitor and blurs/frosts ANY visible
+// sensitive or Never-Watch windows directly inside the JPEG pixels (even when not focused).
+func (s *Server) captureRedactedMonitorJPEG() (b64 string, bounds ScreenBounds, redacted []string, err error) {
+	if s.host == nil {
+		return "", ScreenBounds{}, nil, errors.New("desktop host unavailable")
+	}
+	b64, bounds, err = s.host.CaptureActiveMonitorJPEG()
+	if err != nil || b64 == "" {
+		return b64, bounds, nil, err
+	}
+	lister, ok := s.host.(VisibleWindowLister)
+	if !ok {
+		return b64, bounds, nil, nil
+	}
+	wins := lister.ListVisibleWindows()
+	if len(wins) == 0 {
+		return b64, bounds, nil, nil
+	}
+	raw, decErr := base64.StdEncoding.DecodeString(b64)
+	if decErr != nil {
+		return b64, bounds, nil, nil
+	}
+	cfg := s.store.Get()
+	redactedBytes, labels, redErr := RedactSensitiveRegionsInJPEG(raw, bounds, wins, cfg.NeverWatchApps, cfg.SensitiveWindowMask)
+	if redErr != nil || len(redactedBytes) == 0 {
+		return b64, bounds, nil, nil
+	}
+	return base64.StdEncoding.EncodeToString(redactedBytes), bounds, labels, nil
+}
+
 func (s *Server) handleDesktopStatus(w http.ResponseWriter, r *http.Request) {
 	title := ""
 	appName := ""
@@ -1755,26 +1880,43 @@ func (s *Server) handleDesktopStatus(w http.ResponseWriter, r *http.Request) {
 		inMeeting, meetingApp = s.host.IsMeetingActive()
 		sensitiveActive, sensitiveApp = IsSensitiveWindowWithCustom(appName, title, cfg.NeverWatchApps, cfg.SensitiveWindowMask)
 
-		// P0 Privacy: Never monitor clipboard without explicit user consent, or when Privacy Pause / AllowClipboard=false / Sensitive Window is active.
-		if cfg.SmartClipboard && cfg.AllowClipboard && cfg.ClipboardMonitorConsent && !cfg.PrivacyPaused && !sensitiveActive {
+		// P0 Privacy: If a sensitive/password-manager window is active, silently taint the
+		// current clipboard hash (NEVER storing or returning its text) so switching away to
+		// another app immediately afterward still blocks Smart Clipboard and AI clipboard tools.
+		if sensitiveActive && cfg.AllowClipboard && !cfg.PrivacyPaused {
+			if clip, err := s.host.ReadClipboard(); err == nil {
+				if trimmed := strings.TrimSpace(clip); trimmed != "" {
+					hHex := clipboardContentHash(trimmed)
+					s.clipMu.Lock()
+					s.clipInit = true
+					s.lastClipHash = hHex
+					s.taintClipboardHashLocked(hHex)
+					s.clipMu.Unlock()
+				}
+			}
+		} else if cfg.SmartClipboard && cfg.AllowClipboard && cfg.ClipboardMonitorConsent && !cfg.PrivacyPaused && !sensitiveActive {
 			if clip, err := s.host.ReadClipboard(); err == nil {
 				trimmed := strings.TrimSpace(clip)
-				if len(trimmed) >= 12 && len(trimmed) <= 12000 {
-					sum := sha256.Sum256([]byte(trimmed))
-					hHex := hex.EncodeToString(sum[:8])
+				if len([]rune(trimmed)) >= 12 && len(trimmed) <= 12000 {
+					hHex := clipboardContentHash(trimmed)
+					isSecret, _ := LooksLikeCopiedSecret(trimmed)
 					s.clipMu.Lock()
-					if !s.clipInit {
+					if isSecret {
+						s.taintClipboardHashLocked(hHex)
+						s.clipInit = true
+						s.lastClipHash = hHex
+					} else if s.isClipboardHashTaintedLocked(hHex) {
+						s.clipInit = true
+						s.lastClipHash = hHex
+					} else if !s.clipInit {
 						s.clipInit = true
 						s.lastClipHash = hHex
 					} else if hHex != s.lastClipHash {
 						s.lastClipHash = hHex
 						clipboardChanged = true
-						clipboardLen = len(trimmed)
+						clipboardLen = len([]rune(trimmed))
 						prev := strings.ReplaceAll(strings.ReplaceAll(trimmed, "\r", " "), "\n", " ")
-						if len(prev) > 90 {
-							prev = prev[:90] + "..."
-						}
-						clipboardPreview = prev
+						clipboardPreview = TruncateRunes(prev, 90, "...")
 					}
 					s.clipMu.Unlock()
 				}
@@ -1814,9 +1956,20 @@ func (s *Server) handleScreenshot(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "desktop host unavailable"})
 		return
 	}
+	aiInitiated := r.URL.Query().Get("aiInitiated") == "1"
+	confirmed := r.URL.Query().Get("confirmed") == "1"
+	if aiInitiated && s.store.Get().ConfirmAIActions && !confirmed {
+		s.audit.Record("privacy", "ai_screenshot", "screen", "denied", "user confirmation required for AI screenshot", false)
+		writeJSON(w, http.StatusPreconditionRequired, map[string]any{
+			"error":                "Explicit user confirmation is required before the AI captures your screen.",
+			"confirmationRequired": true,
+			"action":               "capture_screenshot",
+		})
+		return
+	}
 	doneCapture := s.beginScreenCapture()
 	defer doneCapture()
-	b64, err := s.host.CaptureDesktopJPEG()
+	b64, _, redacted, err := s.captureRedactedMonitorJPEG()
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
@@ -1824,30 +1977,71 @@ func (s *Server) handleScreenshot(w http.ResponseWriter, r *http.Request) {
 
 	mode := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("mode")))
 	lastHash := strings.TrimSpace(r.URL.Query().Get("lastHash"))
+	source := strings.TrimSpace(r.URL.Query().Get("source"))
+	if source == "" {
+		if mode == "live" {
+			source = "live_screen"
+		} else {
+			source = "screenshot"
+		}
+	}
 
 	if mode == "live" {
 		fitted, rawLen, hash, fitErr := FitJPEGForDataChannel(b64, MaxLiveDataChannelJPEGBytes)
 		if fitErr == nil {
 			if lastHash != "" && hash == lastHash {
 				writeJSON(w, http.StatusOK, map[string]any{
-					"mimeType":  "image/jpeg",
-					"unchanged": true,
-					"hash":      hash,
+					"mimeType":        "image/jpeg",
+					"unchanged":       true,
+					"hash":            hash,
+					"redactedWindows": redacted,
 				})
 				return
 			}
+			summary := fmt.Sprintf("Desktop screenshot (%d KB)", max(1, rawLen/1024))
+			if len(redacted) > 0 {
+				summary += fmt.Sprintf(" · blurred %d private window(s)", len(redacted))
+			}
+			s.sent.Record(SentPayloadEntry{
+				Kind:            "screenshot",
+				Source:          source,
+				Summary:         summary,
+				SizeBytes:       rawLen,
+				RedactedWindows: redacted,
+				AIInitiated:     aiInitiated,
+				UserConfirmed:   confirmed,
+			})
 			writeJSON(w, http.StatusOK, map[string]any{
-				"mimeType":  "image/jpeg",
-				"data":      fitted,
-				"bytes":     rawLen,
-				"hash":      hash,
-				"unchanged": false,
+				"mimeType":        "image/jpeg",
+				"data":            fitted,
+				"bytes":           rawLen,
+				"hash":            hash,
+				"unchanged":       false,
+				"redactedWindows": redacted,
 			})
 			return
 		}
 	}
 
-	writeJSON(w, http.StatusOK, map[string]string{"mimeType": "image/jpeg", "data": b64})
+	rawBytes := (len(b64) * 3) / 4
+	summary := fmt.Sprintf("Desktop screenshot (%d KB)", max(1, rawBytes/1024))
+	if len(redacted) > 0 {
+		summary += fmt.Sprintf(" · blurred %d private window(s)", len(redacted))
+	}
+	s.sent.Record(SentPayloadEntry{
+		Kind:            "screenshot",
+		Source:          source,
+		Summary:         summary,
+		SizeBytes:       rawBytes,
+		RedactedWindows: redacted,
+		AIInitiated:     aiInitiated,
+		UserConfirmed:   confirmed,
+	})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"mimeType":        "image/jpeg",
+		"data":            b64,
+		"redactedWindows": redacted,
+	})
 }
 
 func (s *Server) handleOpenTarget(w http.ResponseWriter, r *http.Request) {
@@ -1856,8 +2050,9 @@ func (s *Server) handleOpenTarget(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Target    string `json:"target"`
-		Confirmed bool   `json:"confirmed"`
+		Target      string `json:"target"`
+		Confirmed   bool   `json:"confirmed"`
+		AIInitiated bool   `json:"aiInitiated"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request"})
@@ -1891,11 +2086,19 @@ func (s *Server) handleOpenTarget(w http.ResponseWriter, r *http.Request) {
 		auditTarget = SanitizeAuditFilePath(resolved)
 	}
 	if needsConfirm && !req.Confirmed {
-		s.audit.Record("launch", "open_target", auditTarget, "denied", "user confirmation required for custom app launch", false)
+		reason := "user confirmation required for custom app launch"
+		msg := fmt.Sprintf("Explicit user confirmation is required before launching custom app %q.", resolved)
+		if kind == "url" {
+			reason = "user confirmation required for external HTTPS URL"
+			msg = fmt.Sprintf("Explicit user confirmation is required before opening external link %q.", auditTarget)
+		}
+		s.audit.Record("launch", "open_target", auditTarget, "denied", reason, false)
 		writeJSON(w, http.StatusPreconditionRequired, map[string]any{
-			"error":                fmt.Sprintf("Explicit user confirmation is required before launching custom app %q.", resolved),
+			"error":                msg,
 			"confirmationRequired": true,
 			"action":               "open_target",
+			"kind":                 kind,
+			"target":               auditTarget,
 		})
 		return
 	}
@@ -1925,13 +2128,61 @@ func (s *Server) handleClipboard(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": fmt.Sprintf("Clipboard read masked while %s is active.", label)})
 			return
 		}
+		aiInitiated := r.URL.Query().Get("aiInitiated") == "1"
+		confirmed := r.URL.Query().Get("confirmed") == "1"
+		if aiInitiated && cfg.ConfirmAIActions && !confirmed {
+			s.audit.Record("privacy", "clipboard_read", "ai_tool", "denied", "user confirmation required for AI clipboard read", false)
+			writeJSON(w, http.StatusPreconditionRequired, map[string]any{
+				"error":                "Explicit user confirmation is required before the AI reads your Windows clipboard.",
+				"confirmationRequired": true,
+				"action":               "read_clipboard",
+			})
+			return
+		}
 		text, err := s.host.ReadClipboard()
 		if err != nil {
+			if errors.Is(err, ErrClipboardConcealed) {
+				s.audit.Record("privacy", "clipboard_read", "concealed_password", "blocked", "password manager concealed clipboard", false)
+				writeJSON(w, http.StatusForbidden, map[string]string{"error": "Clipboard contains a concealed password or secret and was blocked."})
+				return
+			}
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
 		}
-		// Never record clipboard contents in the audit log — only character length.
-		s.audit.Record("privacy", "clipboard_read", fmt.Sprintf("chars:%d", len([]rune(text))), "allowed", "", false)
+		trimmed := strings.TrimSpace(text)
+		if trimmed != "" {
+			hHex := clipboardContentHash(trimmed)
+			s.clipMu.Lock()
+			tainted := s.isClipboardHashTaintedLocked(hHex)
+			s.clipMu.Unlock()
+			if tainted {
+				s.audit.Record("privacy", "clipboard_read", "tainted_sensitive_clip", "blocked", "copied from sensitive app", false)
+				writeJSON(w, http.StatusForbidden, map[string]string{"error": "Clipboard content was copied while a password manager or private app was active and is blocked."})
+				return
+			}
+			if isSecret, kind := LooksLikeCopiedSecret(trimmed); isSecret {
+				s.clipMu.Lock()
+				s.taintClipboardHashLocked(hHex)
+				s.clipMu.Unlock()
+				s.audit.Record("privacy", "clipboard_read", "secret_detected", "blocked", kind, false)
+				writeJSON(w, http.StatusForbidden, map[string]string{"error": fmt.Sprintf("Clipboard looks like a %s and was blocked for your safety.", kind)})
+				return
+			}
+		}
+		// Never record raw clipboard contents in audit.json — only character length.
+		charLen := len([]rune(text))
+		s.audit.Record("privacy", "clipboard_read", fmt.Sprintf("chars:%d", charLen), "allowed", "", confirmed)
+		if aiInitiated || r.URL.Query().Get("forAI") == "1" {
+			preview := TruncateRunes(strings.ReplaceAll(strings.ReplaceAll(trimmed, "\r", " "), "\n", " "), 60, "...")
+			s.sent.Record(SentPayloadEntry{
+				Kind:          "clipboard",
+				Source:        "clipboard_read",
+				Summary:       fmt.Sprintf("Clipboard (%d chars): %s", charLen, preview),
+				SizeBytes:     len(text),
+				AIInitiated:   aiInitiated,
+				UserConfirmed: confirmed,
+			})
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "text": text})
 		return
 	}
@@ -2731,11 +2982,19 @@ func (s *Server) handleVisionPoint(w http.ResponseWriter, r *http.Request) {
 	}
 	doneCapture := s.beginScreenCapture()
 	defer doneCapture()
-	b64, bounds, err := s.host.CaptureActiveMonitorJPEG()
+	b64, bounds, redacted, err := s.captureRedactedMonitorJPEG()
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
+	s.sent.Record(SentPayloadEntry{
+		Kind:            "screenshot",
+		Source:          "vision_point",
+		Summary:         "UI spotlight screenshot: " + TruncateRunes(req.Description, 60, "..."),
+		SizeBytes:       (len(b64) * 3) / 4,
+		RedactedWindows: redacted,
+		AIInitiated:     true,
+	})
 	s.usage.RecordEvent("vision_call", 0)
 	loc, err := LocateUIElementWithGeminiHelium(s.store.Get().APIKey, s.http, b64, req.Description)
 	if err != nil {
@@ -2803,11 +3062,20 @@ func (s *Server) handleVisionClick(w http.ResponseWriter, r *http.Request) {
 	}
 	doneCapture := s.beginScreenCapture()
 	defer doneCapture()
-	b64, bounds, err := s.host.CaptureActiveMonitorJPEG()
+	b64, bounds, redacted, err := s.captureRedactedMonitorJPEG()
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
+	s.sent.Record(SentPayloadEntry{
+		Kind:            "screenshot",
+		Source:          "vision_click",
+		Summary:         "Confirmed UI click screenshot: " + TruncateRunes(req.Description, 60, "..."),
+		SizeBytes:       (len(b64) * 3) / 4,
+		RedactedWindows: redacted,
+		AIInitiated:     true,
+		UserConfirmed:   true,
+	})
 	s.usage.RecordEvent("vision_call", 0)
 	loc, err := LocateUIElementWithGeminiHelium(s.store.Get().APIKey, s.http, b64, req.Description)
 	if err != nil {
@@ -2862,11 +3130,18 @@ func (s *Server) handleCanvasGuide(w http.ResponseWriter, r *http.Request) {
 	}
 	doneCapture := s.beginScreenCapture()
 	defer doneCapture()
-	b64, bounds, err := s.host.CaptureActiveMonitorJPEG()
+	b64, bounds, redacted, err := s.captureRedactedMonitorJPEG()
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
+	s.sent.Record(SentPayloadEntry{
+		Kind:            "screenshot",
+		Source:          "canvas_guide",
+		Summary:         "Paint guide canvas screenshot: " + TruncateRunes(req.Subject, 60, "..."),
+		SizeBytes:       (len(b64) * 3) / 4,
+		RedactedWindows: redacted,
+	})
 	s.usage.RecordEvent("vision_call", 0)
 	appName := s.host.GetActiveAppName()
 	guide, err := GenerateCanvasGuideWithGeminiHelium(s.store.Get().APIKey, s.http, b64, appName, req.Subject)
@@ -2877,12 +3152,22 @@ func (s *Server) handleCanvasGuide(w http.ResponseWriter, r *http.Request) {
 	if len(guide.Shapes) > 0 {
 		s.host.ShowCanvasGuide(guide.Shapes, bounds, dur)
 	}
+	if s.lessons != nil && s.lessons.Active() != nil {
+		if len(guide.Steps) > 0 {
+			for _, st := range guide.Steps {
+				s.lessons.RecordStep(st, len(guide.Shapes))
+			}
+		} else {
+			s.lessons.RecordStep("Projected guide for "+req.Subject, len(guide.Shapes))
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":          true,
-		"title":       guide.Title,
-		"canvasFound": guide.CanvasFound,
-		"steps":       guide.Steps,
-		"shapeCount":  len(guide.Shapes),
+		"ok":              true,
+		"title":           guide.Title,
+		"canvasFound":     guide.CanvasFound,
+		"steps":           guide.Steps,
+		"shapeCount":      len(guide.Shapes),
+		"redactedWindows": redacted,
 	})
 }
 
@@ -3331,8 +3616,10 @@ func (s *Server) handleReadLocalFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Path     string `json:"path"`
-		Question string `json:"question"`
+		Path        string `json:"path"`
+		Question    string `json:"question"`
+		AIInitiated bool   `json:"aiInitiated"`
+		Confirmed   bool   `json:"confirmed"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Path) == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "file path is required"})
@@ -3348,6 +3635,16 @@ func (s *Server) handleReadLocalFile(w http.ResponseWriter, r *http.Request) {
 	if !IsAllowedReadableFile(clean) {
 		s.audit.Record("file", "file_read", auditPath, "blocked", "blocked file extension or name", false)
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "file type is blocked or unsupported for local reading"})
+		return
+	}
+	if req.AIInitiated && s.store.Get().ConfirmAIActions && !req.Confirmed {
+		s.audit.Record("file", "file_read", auditPath, "denied", "user confirmation required for AI file read", false)
+		writeJSON(w, http.StatusPreconditionRequired, map[string]any{
+			"error":                fmt.Sprintf("Explicit user confirmation is required before the AI reads local file %q.", filepath.Base(clean)),
+			"confirmationRequired": true,
+			"action":               "read_local_file",
+			"target":               filepath.Base(clean),
+		})
 		return
 	}
 	info, err := os.Stat(clean)
@@ -3397,7 +3694,15 @@ func (s *Server) handleReadLocalFile(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	s.audit.Record("file", "file_read", auditPath, "allowed", fmt.Sprintf("bytes:%d", len(raw)), false)
+	s.audit.Record("file", "file_read", auditPath, "allowed", fmt.Sprintf("bytes:%d", len(raw)), req.Confirmed)
+	s.sent.Record(SentPayloadEntry{
+		Kind:          "file",
+		Source:        "local_file_read",
+		Summary:       fmt.Sprintf("File %s (%d KB)", filepath.Base(clean), max(1, len(raw)/1024)),
+		SizeBytes:     len(raw),
+		AIInitiated:   req.AIInitiated,
+		UserConfirmed: req.Confirmed,
+	})
 	res, err := AnalyzeDroppedFileWithGemini(s.store.Get().APIKey, s.http, filepath.Base(clean), mimeType, dataB64, textContent, req.Question)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
@@ -3671,4 +3976,198 @@ func (s *Server) handleSubscriptionReset(w http.ResponseWriter, r *http.Request)
 		"account": ResolveAccountProfile(cfg),
 		"quota":   s.usage.ComputeQuota(cfg),
 	})
+}
+
+// =========================================================================
+// Feature 2: "What Was Sent to Google" Transparency API
+// =========================================================================
+
+func (s *Server) handleTransparencySent(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		kind := strings.TrimSpace(r.URL.Query().Get("kind"))
+		limit := 60
+		if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
+			if n, err := strconv.Atoi(raw); err == nil && n > 0 && n <= maxSentLogEntries {
+				limit = n
+			}
+		}
+		items := s.sent.List(kind, limit)
+		if items == nil {
+			items = []SentPayloadEntry{}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":      true,
+			"entries": items,
+			"counts":  s.sent.SummaryCounts(),
+		})
+	case http.MethodPost:
+		var req struct {
+			Kind          string `json:"kind"`
+			Source        string `json:"source"`
+			Summary       string `json:"summary"`
+			SizeBytes     int    `json:"sizeBytes"`
+			AIInitiated   bool   `json:"aiInitiated"`
+			UserConfirmed bool   `json:"userConfirmed"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSONDecodeError(w, err, "invalid JSON")
+			return
+		}
+		k := strings.ToLower(strings.TrimSpace(req.Kind))
+		switch k {
+		case "screenshot", "file", "clipboard", "live_session":
+		default:
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "unsupported transparency event kind"})
+			return
+		}
+		rec := s.sent.Record(SentPayloadEntry{
+			Kind:          k,
+			Source:        req.Source,
+			Summary:       req.Summary,
+			SizeBytes:     req.SizeBytes,
+			AIInitiated:   req.AIInitiated,
+			UserConfirmed: req.UserConfirmed,
+		})
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "entry": rec})
+	case http.MethodDelete:
+		s.sent.Clear()
+		s.audit.Record("privacy", "transparency_clear", "sent_log", "allowed", "", true)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	default:
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+	}
+}
+
+// =========================================================================
+// Feature 4: Paint Coaching Lesson Recaps API
+// =========================================================================
+
+func (s *Server) handleLessons(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		items := s.lessons.List()
+		if items == nil {
+			items = []LessonRecap{}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":     true,
+			"active": s.lessons.Active(),
+			"items":  items,
+		})
+	case http.MethodDelete:
+		id := strings.TrimSpace(r.URL.Query().Get("id"))
+		if id == "" {
+			var req struct {
+				ID string `json:"id"`
+			}
+			_ = decodeOptionalJSON(r, &req)
+			id = strings.TrimSpace(req.ID)
+		}
+		ok := s.lessons.Delete(id)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": ok})
+	default:
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+	}
+}
+
+func (s *Server) handleLessonStart(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	var req struct {
+		Subject string `json:"subject"`
+		AppName string `json:"appName"`
+	}
+	if err := decodeOptionalJSON(r, &req); err != nil {
+		writeJSONDecodeError(w, err, "invalid JSON")
+		return
+	}
+	appName := strings.TrimSpace(req.AppName)
+	var beforeB64 string
+	if s.host != nil {
+		if appName == "" {
+			appName = s.host.GetActiveAppName()
+		}
+		if ok, _ := s.checkScreenPrivacy(); ok {
+			if shot, _, _, err := s.captureRedactedMonitorJPEG(); err == nil {
+				beforeB64 = shot
+			}
+		}
+	}
+	rec := s.lessons.StartLesson(req.Subject, appName, beforeB64)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "lesson": rec})
+}
+
+func (s *Server) handleLessonStep(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	var req struct {
+		Text       string `json:"text"`
+		ShapeCount int    `json:"shapeCount"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Text) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "step text is required"})
+		return
+	}
+	rec, ok := s.lessons.RecordStep(req.Text, req.ShapeCount)
+	if !ok {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "no active paint lesson"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "lesson": rec})
+}
+
+func (s *Server) handleLessonFinish(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	var req struct {
+		Summary string `json:"summary"`
+	}
+	if err := decodeOptionalJSON(r, &req); err != nil {
+		writeJSONDecodeError(w, err, "invalid JSON")
+		return
+	}
+	var afterB64 string
+	if s.host != nil {
+		if ok, _ := s.checkScreenPrivacy(); ok {
+			if shot, _, _, err := s.captureRedactedMonitorJPEG(); err == nil {
+				afterB64 = shot
+			}
+		}
+	}
+	rec, ok := s.lessons.FinishLesson(afterB64, req.Summary)
+	if !ok {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "no active paint lesson to finish"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "lesson": rec})
+}
+
+func (s *Server) handleLessonImage(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	id := strings.TrimSpace(r.URL.Query().Get("id"))
+	kind := strings.TrimSpace(r.URL.Query().Get("kind"))
+	p, err := s.lessons.ImagePath(id, kind)
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "lesson image not found"})
+		return
+	}
+	raw, err := os.ReadFile(p)
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "lesson image unavailable"})
+		return
+	}
+	w.Header().Set("Content-Type", "image/jpeg")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(raw)
 }

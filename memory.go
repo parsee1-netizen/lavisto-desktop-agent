@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 )
 
 type MemoryItem struct {
@@ -456,7 +457,7 @@ func sanitizeFilename(name string) string {
 	}
 	var sb strings.Builder
 	for _, r := range name {
-		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == ' ' || r == '-' || r == '_' {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) || r == ' ' || r == '-' || r == '_' {
 			sb.WriteRune(r)
 		}
 	}
@@ -464,13 +465,14 @@ func sanitizeFilename(name string) string {
 	if out == "" {
 		out = "Note"
 	}
-	if len(out) > 48 {
-		out = out[:48]
-	}
+	out = TruncateRunes(out, 48, "")
 	return strings.ReplaceAll(out, " ", "-")
 }
 
 func (a *AssistantStore) SaveNote(title, content, category string) (NoteEntry, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
 	_ = os.MkdirAll(a.notesDir, 0o755)
 	if strings.TrimSpace(title) == "" {
 		title = "Voice Note"
@@ -478,25 +480,38 @@ func (a *AssistantStore) SaveNote(title, content, category string) (NoteEntry, e
 	if strings.TrimSpace(category) == "" {
 		category = "note"
 	}
-	ts := time.Now().Format("2006-01-02_15-04-05")
-	fname := fmt.Sprintf("%s_%s.md", ts, sanitizeFilename(title))
+	now := time.Now()
+	ts := now.Format("2006-01-02_15-04-05")
+	slug := sanitizeFilename(title)
+
+	// Guarantee collision-free filenames even when two notes with the same title
+	// are saved within the same second.
+	fname := fmt.Sprintf("%s_%s.md", ts, slug)
 	fullPath := filepath.Join(a.notesDir, fname)
+	if _, err := os.Stat(fullPath); err == nil {
+		for seq := 2; seq <= 10000; seq++ {
+			candidate := fmt.Sprintf("%s_%s-%d.md", ts, slug, seq)
+			candidatePath := filepath.Join(a.notesDir, candidate)
+			if _, statErr := os.Stat(candidatePath); os.IsNotExist(statErr) {
+				fname = candidate
+				fullPath = candidatePath
+				break
+			}
+		}
+	}
 
 	md := fmt.Sprintf("# %s\n\n- Category: %s\n- Saved: %s\n\n%s\n",
-		title, category, time.Now().Format("2006-01-02 15:04"), strings.TrimSpace(content))
+		title, category, now.Format("2006-01-02 15:04"), strings.TrimSpace(content))
 	if err := writeFileAtomic(fullPath, []byte(md), 0o644); err != nil {
 		return NoteEntry{}, err
 	}
-	prev := strings.TrimSpace(content)
-	if prevRunes := []rune(prev); len(prevRunes) > 120 {
-		prev = string(prevRunes[:120]) + "..."
-	}
+	prev := TruncateRunes(strings.TrimSpace(content), 120, "...")
 	return NoteEntry{
 		Filename:  fname,
 		Title:     title,
 		Category:  category,
 		Preview:   prev,
-		UpdatedAt: time.Now().Format("Jan 2, 15:04"),
+		UpdatedAt: now.Format("Jan 2, 15:04"),
 		Path:      fullPath,
 	}, nil
 }
@@ -527,9 +542,7 @@ func (a *AssistantStore) ListNotes() []NoteEntry {
 				break
 			}
 		}
-		if len(preview) > 110 {
-			preview = preview[:110] + "..."
-		}
+		preview = TruncateRunes(preview, 110, "...")
 		updated := ""
 		if info != nil {
 			updated = info.ModTime().Format("Jan 2, 15:04")

@@ -225,11 +225,15 @@ var (
 	procGetClipboardData           = modUser32.NewProc("GetClipboardData")
 	procSetClipboardData           = modUser32.NewProc("SetClipboardData")
 	procCloseClipboard             = modUser32.NewProc("CloseClipboard")
+	procRegisterClipboardFormatW   = modUser32.NewProc("RegisterClipboardFormatW")
+	procIsClipboardFormatAvailable = modUser32.NewProc("IsClipboardFormatAvailable")
+	procIsIconic                   = modUser32.NewProc("IsIconic")
 	procKeybdEvent                 = modUser32.NewProc("keybd_event")
 	procSendInput                  = modUser32.NewProc("SendInput")
 	procLockWorkStation            = modUser32.NewProc("LockWorkStation")
 	procSetProcessDpiAwareCtx      = modUser32.NewProc("SetProcessDpiAwarenessContext")
 	procSetProcessDPIAware         = modUser32.NewProc("SetProcessDPIAware")
+	procDwmGetWindowAttribute      = modDwmapi.NewProc("DwmGetWindowAttribute")
 
 	procGetModuleHandleW = modKernel32.NewProc("GetModuleHandleW")
 	procGlobalAlloc      = modKernel32.NewProc("GlobalAlloc")
@@ -1117,11 +1121,15 @@ func (h *WindowsHost) Run(appURL, sessionToken string) {
 
 	chromium := edge.NewChromium()
 	chromium.DataPath = dataDir
-	chromium.SetPermission(edge.CoreWebView2PermissionKindCamera, edge.CoreWebView2PermissionStateAllow)
-	chromium.SetPermission(edge.CoreWebView2PermissionKindMicrophone, edge.CoreWebView2PermissionStateAllow)
-	chromium.SetPermission(edge.CoreWebView2PermissionKindClipboardRead, edge.CoreWebView2PermissionStateAllow)
-	chromium.SetPermission(edge.CoreWebView2PermissionKindNotifications, edge.CoreWebView2PermissionStateAllow)
 	h.chromium = chromium
+	if h.store != nil {
+		h.SyncWebViewPermissions(h.store.Get())
+	} else {
+		chromium.SetPermission(edge.CoreWebView2PermissionKindCamera, edge.CoreWebView2PermissionStateDeny)
+		chromium.SetPermission(edge.CoreWebView2PermissionKindMicrophone, edge.CoreWebView2PermissionStateDeny)
+		chromium.SetPermission(edge.CoreWebView2PermissionKindClipboardRead, edge.CoreWebView2PermissionStateDeny)
+		chromium.SetPermission(edge.CoreWebView2PermissionKindNotifications, edge.CoreWebView2PermissionStateAllow)
+	}
 
 	if !chromium.Embed(hwnd) {
 		msgText, _ := windows.UTF16PtrFromString("Microsoft Edge WebView2 Runtime is required to run Lavisto Desktop Agent.\n\nClick OK to open Microsoft's WebView2 download page.")
@@ -1615,11 +1623,146 @@ func (h *WindowsHost) CopyClipboard(text string) error {
 	return nil
 }
 
+func (h *WindowsHost) SyncWebViewPermissions(cfg AppConfig) {
+	if h.chromium == nil {
+		return
+	}
+	allowCam := edge.CoreWebView2PermissionStateDeny
+	allowMic := edge.CoreWebView2PermissionStateDeny
+	allowClip := edge.CoreWebView2PermissionStateDeny
+	if cfg.PrivacyOnboardingCompleted && !cfg.PrivacyPaused {
+		if cfg.AllowCamera {
+			allowCam = edge.CoreWebView2PermissionStateAllow
+		}
+		if cfg.AllowMicrophone {
+			allowMic = edge.CoreWebView2PermissionStateAllow
+		}
+		if cfg.AllowClipboard && cfg.ClipboardMonitorConsent {
+			allowClip = edge.CoreWebView2PermissionStateAllow
+		}
+	}
+	h.chromium.SetPermission(edge.CoreWebView2PermissionKindCamera, allowCam)
+	h.chromium.SetPermission(edge.CoreWebView2PermissionKindMicrophone, allowMic)
+	h.chromium.SetPermission(edge.CoreWebView2PermissionKindClipboardRead, allowClip)
+	h.chromium.SetPermission(edge.CoreWebView2PermissionKindNotifications, edge.CoreWebView2PermissionStateAllow)
+}
+
+func (h *WindowsHost) ListVisibleWindows() []VisibleWindowInfo {
+	var out []VisibleWindowInfo
+	const dwmwaCloaked = 14
+	cb := syscall.NewCallback(func(hwnd uintptr, _ uintptr) uintptr {
+		if hwnd == 0 || hwnd == h.hwnd {
+			return 1
+		}
+		vis, _, _ := procIsWindowVisible.Call(hwnd)
+		if vis == 0 {
+			return 1
+		}
+		iconic, _, _ := procIsIconic.Call(hwnd)
+		if iconic != 0 {
+			return 1
+		}
+		var cloaked uint32
+		if hr, _, _ := procDwmGetWindowAttribute.Call(hwnd, dwmwaCloaked, uintptr(unsafe.Pointer(&cloaked)), unsafe.Sizeof(cloaked)); hr == 0 && cloaked != 0 {
+			return 1
+		}
+		var r rect
+		if ok, _, _ := procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&r))); ok == 0 {
+			return 1
+		}
+		w := int(r.Right - r.Left)
+		hPx := int(r.Bottom - r.Top)
+		if w < 40 || hPx < 40 {
+			return 1
+		}
+		var titleBuf [256]uint16
+		n, _, _ := procGetWindowTextW.Call(hwnd, uintptr(unsafe.Pointer(&titleBuf[0])), uintptr(len(titleBuf)))
+		title := ""
+		if n > 0 {
+			title = strings.TrimSpace(windows.UTF16ToString(titleBuf[:n]))
+		}
+		appName := strings.TrimSpace(getWindowProcessName(hwnd))
+		if title == "" && appName == "" {
+			return 1
+		}
+		out = append(out, VisibleWindowInfo{
+			AppName: appName,
+			Title:   title,
+			Bounds: ScreenBounds{
+				Left:   int(r.Left),
+				Top:    int(r.Top),
+				Width:  w,
+				Height: hPx,
+			},
+		})
+		return 1
+	})
+	procEnumWindows.Call(cb, 0)
+	return out
+}
+
+func isClipboardFormatConcealed() bool {
+	// Standard Windows password-manager concealment formats (1Password, Bitwarden, KeePass, Windows Clipboard History)
+	for _, fmtName := range []string{
+		"ExcludeClipboardContentFromMonitorProcessing",
+		"Clipboard Viewer Ignore",
+	} {
+		p, err := windows.UTF16PtrFromString(fmtName)
+		if err != nil {
+			continue
+		}
+		id, _, _ := procRegisterClipboardFormatW.Call(uintptr(unsafe.Pointer(p)))
+		if id != 0 {
+			if avail, _, _ := procIsClipboardFormatAvailable.Call(id); avail != 0 {
+				return true
+			}
+		}
+	}
+	// CanIncludeInClipboardHistory / CanUploadToCloudClipboard carry a 4-byte DWORD == 0 when secret
+	for _, fmtName := range []string{
+		"CanIncludeInClipboardHistory",
+		"CanUploadToCloudClipboard",
+	} {
+		p, err := windows.UTF16PtrFromString(fmtName)
+		if err != nil {
+			continue
+		}
+		id, _, _ := procRegisterClipboardFormatW.Call(uintptr(unsafe.Pointer(p)))
+		if id == 0 {
+			continue
+		}
+		if avail, _, _ := procIsClipboardFormatAvailable.Call(id); avail == 0 {
+			continue
+		}
+		hMem, _, _ := procGetClipboardData.Call(id)
+		if hMem == 0 {
+			continue
+		}
+		sz, _, _ := procGlobalSize.Call(hMem)
+		if sz >= 4 {
+			ptr, _, _ := procGlobalLock.Call(hMem)
+			if ptr != 0 {
+				val := *(*uint32)(osPtr(ptr))
+				procGlobalUnlock.Call(hMem)
+				if val == 0 {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 func (h *WindowsHost) ReadClipboard() (string, error) {
 	if ok, _, _ := procOpenClipboard.Call(0); ok == 0 {
 		return "", errors.New("OpenClipboard failed")
 	}
 	defer procCloseClipboard.Call()
+
+	// P0 Privacy: Never read clipboard entries flagged concealed by password managers (1Password, Bitwarden, KeePass).
+	if isClipboardFormatConcealed() {
+		return "", ErrClipboardConcealed
+	}
 
 	hMem, _, _ := procGetClipboardData.Call(cfUnicodeText)
 	if hMem == 0 {
@@ -1735,7 +1878,20 @@ func (h *WindowsHost) captureAnnotatedJPEG(fg uintptr, markX, markY int) (string
 	} else {
 		bounds = getMonitorRectForWindowOrPoint(fg, 0, 0, false)
 	}
-	return h.captureMonitorRegionJPEG(bounds, markX, markY, markX >= 0 && markY >= 0)
+	b64, err := h.captureMonitorRegionJPEG(bounds, markX, markY, markX >= 0 && markY >= 0)
+	if err != nil || b64 == "" || h.store == nil {
+		return b64, err
+	}
+	cfg := h.store.Get()
+	raw, decErr := base64.StdEncoding.DecodeString(b64)
+	if decErr != nil {
+		return b64, nil
+	}
+	redacted, _, redErr := RedactSensitiveRegionsInJPEG(raw, bounds, h.ListVisibleWindows(), cfg.NeverWatchApps, cfg.SensitiveWindowMask)
+	if redErr != nil || len(redacted) == 0 {
+		return b64, nil
+	}
+	return base64.StdEncoding.EncodeToString(redacted), nil
 }
 
 func isKeyDown(vk uintptr) bool {

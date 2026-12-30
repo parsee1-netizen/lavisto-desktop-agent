@@ -26,9 +26,10 @@ import (
 	"golang.org/x/image/webp"
 )
 
-// Optional build-time Ed25519 public key (base64 raw 32 bytes) for signed update manifests.
-// Override via: -ldflags="-X main.releaseManifestPubKeyB64=<base64>"
-var releaseManifestPubKeyB64 = ""
+// Official Ed25519 public key (base64 raw 32 bytes) for verifying signed update manifests.
+// Public key only — the matching private key is kept offline / in CI secrets, never in git.
+// Override at compile time via: -ldflags="-X main.releaseManifestPubKeyB64=<base64>"
+var releaseManifestPubKeyB64 = "nAicD0uDRHLjIE2aaEmnRyONn9+H/aquJpio8878QQI="
 
 func generateSessionToken() (string, error) {
 	b := make([]byte, 32)
@@ -506,7 +507,7 @@ func ValidateLaunchTarget(target string, extraApproved []string) (resolved strin
 		if parseErr != nil || !strings.EqualFold(u.Scheme, "https") || u.Host == "" || u.User != nil {
 			return "", "", false, errors.New("only valid HTTPS URLs without embedded credentials are permitted")
 		}
-		return u.String(), "url", false, nil
+		return u.String(), "url", true, nil
 	}
 
 	// 4. Builtin safe desktop app allowlist
@@ -643,6 +644,19 @@ func IsBlockedAutomationAppWithCustom(appName, windowTitle string, neverWatch []
 	return false, ""
 }
 
+// TruncateRunes safely truncates a UTF-8 string by Unicode code points (runes),
+// never splitting multi-byte Persian, Arabic, CJK, or emoji sequences.
+func TruncateRunes(s string, maxRunes int, suffix string) string {
+	if maxRunes <= 0 {
+		return ""
+	}
+	r := []rune(s)
+	if len(r) <= maxRunes {
+		return s
+	}
+	return string(r[:maxRunes]) + suffix
+}
+
 func SanitizeFilename(name string) string {
 	clean := filepath.Base(strings.ReplaceAll(strings.TrimSpace(name), "\\", "/"))
 	clean = strings.Map(func(r rune) rune {
@@ -651,13 +665,280 @@ func SanitizeFilename(name string) string {
 		}
 		return r
 	}, clean)
-	if len(clean) > 120 {
-		clean = clean[:120]
-	}
+	clean = TruncateRunes(clean, 120, "")
 	if clean == "" || clean == "." || clean == ".." {
 		return "uploaded-file"
 	}
 	return clean
+}
+
+// ErrClipboardConcealed is returned when the OS clipboard carries a password-manager
+// concealment marker (e.g. ExcludeClipboardContentFromMonitorProcessing, CanIncludeInClipboardHistory=0).
+var ErrClipboardConcealed = errors.New("clipboard content is marked private/concealed by a password manager")
+
+func luhnValid(digits string) bool {
+	if len(digits) < 13 || len(digits) > 19 {
+		return false
+	}
+	sum := 0
+	alt := false
+	for i := len(digits) - 1; i >= 0; i-- {
+		c := digits[i]
+		if c < '0' || c > '9' {
+			return false
+		}
+		n := int(c - '0')
+		if alt {
+			n *= 2
+			if n > 9 {
+				n -= 9
+			}
+		}
+		sum += n
+		alt = !alt
+	}
+	return sum%10 == 0
+}
+
+// LooksLikeCopiedSecret detects passwords, API keys, private keys, JWTs, credit cards,
+// and SSNs so copied secrets are never displayed in Smart Clipboard pills or sent to the AI
+// even after the user switches away from their password manager.
+func LooksLikeCopiedSecret(text string) (bool, string) {
+	t := strings.TrimSpace(text)
+	if t == "" {
+		return false, ""
+	}
+	upper := strings.ToUpper(t)
+	if strings.Contains(upper, "-----BEGIN ") && strings.Contains(upper, "PRIVATE KEY-----") {
+		return true, "private key"
+	}
+	if strings.Contains(t, "AIzaSy") || strings.Contains(t, "sk_live_") || strings.Contains(t, "sk_test_") ||
+		strings.Contains(t, "ghp_") || strings.Contains(t, "github_pat_") || strings.Contains(t, "glpat-") ||
+		strings.Contains(t, "xoxb-") || strings.Contains(t, "xoxp-") || strings.Contains(t, "AKIA") {
+		// Verify token-like neighborhood for AKIA or prefixes
+		if !strings.Contains(t, "AKIA") || len(t) <= 128 {
+			return true, "API key or access token"
+		}
+	}
+	if strings.HasPrefix(t, "sk-") && len(t) >= 24 && !strings.ContainsAny(t, " \t\r\n") {
+		return true, "API key"
+	}
+	// JWT: 3 base64url segments starting with eyJ
+	if strings.HasPrefix(t, "eyJ") && !strings.ContainsAny(t, " \t\r\n") && strings.Count(t, ".") == 2 && len(t) >= 40 {
+		return true, "JWT token"
+	}
+	// Payment card number (13-19 digits, optionally separated by spaces or dashes, Luhn valid)
+	if len(t) >= 13 && len(t) <= 25 {
+		onlyCardChars := true
+		var digits strings.Builder
+		for _, r := range t {
+			if r >= '0' && r <= '9' {
+				digits.WriteRune(r)
+			} else if r != ' ' && r != '-' {
+				onlyCardChars = false
+				break
+			}
+		}
+		if onlyCardChars && luhnValid(digits.String()) {
+			return true, "payment card number"
+		}
+	}
+	// US SSN format: XXX-XX-XXXX
+	if len(t) == 11 && t[3] == '-' && t[6] == '-' {
+		allDigits := true
+		for i, ch := range []byte(t) {
+			if i == 3 || i == 6 {
+				continue
+			}
+			if ch < '0' || ch > '9' {
+				allDigits = false
+				break
+			}
+		}
+		if allDigits {
+			return true, "government ID number"
+		}
+	}
+	// Single-token high-entropy password heuristic (e.g., 1Password/Bitwarden generated passwords):
+	// no whitespace, 10..64 ASCII chars, not a URL or file path, containing >= 3 of (upper, lower, digit, symbol).
+	if len(t) >= 10 && len(t) <= 64 && !strings.ContainsAny(t, " \t\r\n") {
+		low := strings.ToLower(t)
+		isURL := strings.HasPrefix(low, "http://") || strings.HasPrefix(low, "https://") || strings.HasPrefix(low, "mailto:")
+		isPath := strings.Contains(t, "\\") || strings.HasPrefix(t, "/") || (len(t) > 2 && t[1] == ':')
+		if !isURL && !isPath {
+			var hasUpper, hasLower, hasDigit, hasSymbol bool
+			allPrintableASCII := true
+			for i := 0; i < len(t); i++ {
+				c := t[i]
+				if c < 33 || c > 126 {
+					allPrintableASCII = false
+					break
+				}
+				switch {
+				case c >= 'A' && c <= 'Z':
+					hasUpper = true
+				case c >= 'a' && c <= 'z':
+					hasLower = true
+				case c >= '0' && c <= '9':
+					hasDigit = true
+				default:
+					hasSymbol = true
+				}
+			}
+			if allPrintableASCII {
+				classes := 0
+				if hasUpper {
+					classes++
+				}
+				if hasLower {
+					classes++
+				}
+				if hasDigit {
+					classes++
+				}
+				if hasSymbol {
+					classes++
+				}
+				if classes >= 3 && (hasDigit || hasSymbol) {
+					return true, "copied password"
+				}
+			}
+		}
+	}
+	return false, ""
+}
+
+// VisibleWindowInfo describes a visible top-level window on the desktop so screenshots
+// can blur/redact private or Never-Watch windows even when they are NOT in focus.
+type VisibleWindowInfo struct {
+	AppName string       `json:"appName"`
+	Title   string       `json:"title"`
+	Bounds  ScreenBounds `json:"bounds"`
+}
+
+// RedactSensitiveRegionsInJPEG blurs and frosts any visible sensitive or Never-Watch
+// windows directly inside a captured JPEG screenshot (even when side-by-side or unfocused).
+func RedactSensitiveRegionsInJPEG(jpegBytes []byte, monitorBounds ScreenBounds, windows []VisibleWindowInfo, neverWatch []string, maskBuiltins bool) ([]byte, []string, error) {
+	if len(jpegBytes) == 0 || len(windows) == 0 || monitorBounds.Width <= 0 || monitorBounds.Height <= 0 {
+		return jpegBytes, nil, nil
+	}
+	type redactBox struct {
+		label  string
+		bounds ScreenBounds
+	}
+	var boxes []redactBox
+	seenLabel := make(map[string]bool)
+	var labels []string
+	for _, w := range windows {
+		if w.Bounds.Width <= 0 || w.Bounds.Height <= 0 {
+			continue
+		}
+		sensitive, label := IsSensitiveWindowWithCustom(w.AppName, w.Title, neverWatch, maskBuiltins)
+		if !sensitive {
+			continue
+		}
+		// Check intersection with monitorBounds
+		interLeft := max(monitorBounds.Left, w.Bounds.Left)
+		interTop := max(monitorBounds.Top, w.Bounds.Top)
+		interRight := min(monitorBounds.Left+monitorBounds.Width, w.Bounds.Left+w.Bounds.Width)
+		interBottom := min(monitorBounds.Top+monitorBounds.Height, w.Bounds.Top+w.Bounds.Height)
+		if interRight <= interLeft || interBottom <= interTop {
+			continue
+		}
+		boxes = append(boxes, redactBox{
+			label: label,
+			bounds: ScreenBounds{
+				Left:   interLeft,
+				Top:    interTop,
+				Width:  interRight - interLeft,
+				Height: interBottom - interTop,
+			},
+		})
+		if label != "" && !seenLabel[label] {
+			seenLabel[label] = true
+			labels = append(labels, label)
+		}
+	}
+	if len(boxes) == 0 {
+		return jpegBytes, nil, nil
+	}
+
+	srcImg, err := jpeg.Decode(bytes.NewReader(jpegBytes))
+	if err != nil {
+		return nil, nil, err
+	}
+	imgBounds := srcImg.Bounds()
+	imgW, imgH := imgBounds.Dx(), imgBounds.Dy()
+	if imgW <= 0 || imgH <= 0 {
+		return jpegBytes, nil, nil
+	}
+
+	dst := image.NewRGBA(image.Rect(0, 0, imgW, imgH))
+	draw.Draw(dst, dst.Bounds(), srcImg, imgBounds.Min, draw.Src)
+
+	scaleX := float64(imgW) / float64(monitorBounds.Width)
+	scaleY := float64(imgH) / float64(monitorBounds.Height)
+	const blockSize = 24
+
+	for _, b := range boxes {
+		x0 := int(float64(b.bounds.Left-monitorBounds.Left) * scaleX)
+		y0 := int(float64(b.bounds.Top-monitorBounds.Top) * scaleY)
+		x1 := int(float64(b.bounds.Left+b.bounds.Width-monitorBounds.Left) * scaleX)
+		y1 := int(float64(b.bounds.Top+b.bounds.Height-monitorBounds.Top) * scaleY)
+		if x0 < 0 {
+			x0 = 0
+		}
+		if y0 < 0 {
+			y0 = 0
+		}
+		if x1 > imgW {
+			x1 = imgW
+		}
+		if y1 > imgH {
+			y1 = imgH
+		}
+		if x1 <= x0 || y1 <= y0 {
+			continue
+		}
+		// Heavy mosaic pixelation + 60% dark frosted veil so zero text/digits remain legible
+		for by := y0; by < y1; by += blockSize {
+			byEnd := min(by+blockSize, y1)
+			for bx := x0; bx < x1; bx += blockSize {
+				bxEnd := min(bx+blockSize, x1)
+				var rSum, gSum, bSum, count uint64
+				for py := by; py < byEnd; py++ {
+					for px := bx; px < bxEnd; px++ {
+						off := dst.PixOffset(px, py)
+						rSum += uint64(dst.Pix[off])
+						gSum += uint64(dst.Pix[off+1])
+						bSum += uint64(dst.Pix[off+2])
+						count++
+					}
+				}
+				if count == 0 {
+					continue
+				}
+				avgR := uint8((rSum/count)*4/10 + 16*6/10)
+				avgG := uint8((gSum/count)*4/10 + 20*6/10)
+				avgB := uint8((bSum/count)*4/10 + 32*6/10)
+				for py := by; py < byEnd; py++ {
+					for px := bx; px < bxEnd; px++ {
+						off := dst.PixOffset(px, py)
+						dst.Pix[off] = avgR
+						dst.Pix[off+1] = avgG
+						dst.Pix[off+2] = avgB
+						dst.Pix[off+3] = 255
+					}
+				}
+			}
+		}
+	}
+
+	var out bytes.Buffer
+	if err := jpeg.Encode(&out, dst, &jpeg.Options{Quality: 80}); err != nil {
+		return nil, nil, err
+	}
+	return out.Bytes(), labels, nil
 }
 
 // isExecutableBinaryHeader detects Windows PE (MZ), ELF, Mach-O, or ZIP-executable spoofing.

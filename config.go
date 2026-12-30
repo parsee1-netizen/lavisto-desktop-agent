@@ -64,33 +64,35 @@ type AppConfig struct {
 	WellnessIntervalMin int    `json:"wellnessIntervalMin"`
 	SystemAudioEnabled  bool   `json:"systemAudioEnabled"`
 	// P0 Privacy & Explicit Consent Controls
-	PrivacyPaused           bool     `json:"privacyPaused"`
-	AllowCamera             bool     `json:"allowCamera"`
-	AllowMicrophone         bool     `json:"allowMicrophone"`
-	AllowScreenCapture      bool     `json:"allowScreenCapture"`
-	AllowClipboard          bool     `json:"allowClipboard"`
-	SensitiveWindowMask     bool     `json:"sensitiveWindowMask"`
-	NeverWatchApps          []string `json:"neverWatchApps,omitempty"`
-	ScreenMonitorConsent    bool     `json:"screenMonitorConsent"`
-	ClipboardMonitorConsent bool     `json:"clipboardMonitorConsent"`
-	AutomationConsent       bool     `json:"automationConsent"`
-	Opacity                 int      `json:"opacity"` // 45..100
-	AutoConnect             bool     `json:"autoConnect"`
-	CameraEnabled           bool     `json:"cameraEnabled"`
-	MicEnabled              bool     `json:"micEnabled"`
-	ProactiveVision         bool     `json:"proactiveVision"`
-	ContinuousScreenWatch   bool     `json:"continuousScreenWatch"`
-	AutoMuteMeetings        bool     `json:"autoMuteMeetings"`
-	PushToTalk              bool     `json:"pushToTalk"`
-	WakeWord                string   `json:"wakeWord"`
-	StartWithWindows        bool     `json:"startWithWindows"`
-	CustomName              string   `json:"customName"`
-	CustomPrompt            string   `json:"customPrompt"`
-	CustomApprovedApps      string   `json:"customApprovedApps"`
-	CameraDeviceID          string   `json:"cameraDeviceId"`
-	MicDeviceID             string   `json:"micDeviceId"`
-	SpeakerDeviceID         string   `json:"speakerDeviceId"`
-	HasCustomAvatar         bool     `json:"hasCustomAvatar"`
+	PrivacyOnboardingCompleted bool     `json:"privacyOnboardingCompleted"`
+	ConfirmAIActions           bool     `json:"confirmAIActions"`
+	PrivacyPaused              bool     `json:"privacyPaused"`
+	AllowCamera                bool     `json:"allowCamera"`
+	AllowMicrophone            bool     `json:"allowMicrophone"`
+	AllowScreenCapture         bool     `json:"allowScreenCapture"`
+	AllowClipboard             bool     `json:"allowClipboard"`
+	SensitiveWindowMask        bool     `json:"sensitiveWindowMask"`
+	NeverWatchApps             []string `json:"neverWatchApps,omitempty"`
+	ScreenMonitorConsent       bool     `json:"screenMonitorConsent"`
+	ClipboardMonitorConsent    bool     `json:"clipboardMonitorConsent"`
+	AutomationConsent          bool     `json:"automationConsent"`
+	Opacity                    int      `json:"opacity"` // 45..100
+	AutoConnect                bool     `json:"autoConnect"`
+	CameraEnabled              bool     `json:"cameraEnabled"`
+	MicEnabled                 bool     `json:"micEnabled"`
+	ProactiveVision            bool     `json:"proactiveVision"`
+	ContinuousScreenWatch      bool     `json:"continuousScreenWatch"`
+	AutoMuteMeetings           bool     `json:"autoMuteMeetings"`
+	PushToTalk                 bool     `json:"pushToTalk"`
+	WakeWord                   string   `json:"wakeWord"`
+	StartWithWindows           bool     `json:"startWithWindows"`
+	CustomName                 string   `json:"customName"`
+	CustomPrompt               string   `json:"customPrompt"`
+	CustomApprovedApps         string   `json:"customApprovedApps"`
+	CameraDeviceID             string   `json:"cameraDeviceId"`
+	MicDeviceID                string   `json:"micDeviceId"`
+	SpeakerDeviceID            string   `json:"speakerDeviceId"`
+	HasCustomAvatar            bool     `json:"hasCustomAvatar"`
 }
 
 type ConfigStore struct {
@@ -109,50 +111,52 @@ type ConfigStore struct {
 
 func defaultConfig() AppConfig {
 	return AppConfig{
-		PlanTier:                "byok",
-		LicenseStatus:           "byok",
-		UpdateChannel:           "stable",
-		AdvisorID:               "maya",
-		Voice:                   "Fola",
-		Language:                "auto",
-		VoiceSensitivity:        "balanced",
-		WindowMode:              "floating",
-		AlwaysOnTop:             true,
-		FramelessFloating:       true,
-		SnapCorner:              "bottom-right",
-		AutoAppCoach:            true,
-		BriefingEnabled:         false,
-		BriefingTime:            "09:00",
-		BriefingTopics:          "today's weather, top headlines, and my reminders",
-		LastBriefingDate:        "",
-		SmartClipboard:          false, // Requires explicit user consent before clipboard monitoring
-		SubtitleOverlay:         false,
-		TranslateTargetLang:     "",
-		WellnessCoach:           false,
-		WellnessIntervalMin:     20,
-		SystemAudioEnabled:      false,
-		PrivacyPaused:           false,
-		AllowCamera:             true,
-		AllowMicrophone:         true,
-		AllowScreenCapture:      true,
-		AllowClipboard:          true,
-		SensitiveWindowMask:     true,
-		ScreenMonitorConsent:    false,
-		ClipboardMonitorConsent: false,
-		AutomationConsent:       false,
-		Opacity:                 100,
-		AutoConnect:             true,
-		CameraEnabled:           true,
-		MicEnabled:              true,
-		ProactiveVision:         true,
-		ContinuousScreenWatch:   false,
-		AutoMuteMeetings:        true,
-		PushToTalk:              false,
-		WakeWord:                "",
-		StartWithWindows:        false,
-		CustomName:              "My Companion",
-		CustomPrompt:            "",
-		CustomApprovedApps:      "",
+		PlanTier:                   "byok",
+		LicenseStatus:              "byok",
+		UpdateChannel:              "stable",
+		AdvisorID:                  "maya",
+		Voice:                      "Fola",
+		Language:                   "auto",
+		VoiceSensitivity:           "balanced",
+		WindowMode:                 "floating",
+		AlwaysOnTop:                true,
+		FramelessFloating:          true,
+		SnapCorner:                 "bottom-right",
+		AutoAppCoach:               true,
+		BriefingEnabled:            false,
+		BriefingTime:               "09:00",
+		BriefingTopics:             "today's weather, top headlines, and my reminders",
+		LastBriefingDate:           "",
+		SmartClipboard:             false, // Requires explicit user consent before clipboard monitoring
+		SubtitleOverlay:            false,
+		TranslateTargetLang:        "",
+		WellnessCoach:              false,
+		WellnessIntervalMin:        20,
+		SystemAudioEnabled:         false,
+		PrivacyOnboardingCompleted: false, // Show First-Run Privacy Screen before anything turns on
+		ConfirmAIActions:           true,  // Ask before AI reads files, clipboard, opens links, or takes screenshots
+		PrivacyPaused:              false,
+		AllowCamera:                true,
+		AllowMicrophone:            true,
+		AllowScreenCapture:         true,
+		AllowClipboard:             true,
+		SensitiveWindowMask:        true,
+		ScreenMonitorConsent:       false,
+		ClipboardMonitorConsent:    false,
+		AutomationConsent:          false,
+		Opacity:                    100,
+		AutoConnect:                false, // Opt-in only: never auto-connect to Google without user consent
+		CameraEnabled:              false, // Opt-in only: camera stays off until user enables it
+		MicEnabled:                 true,
+		ProactiveVision:            true,
+		ContinuousScreenWatch:      false,
+		AutoMuteMeetings:           true,
+		PushToTalk:                 false,
+		WakeWord:                   "",
+		StartWithWindows:           false,
+		CustomName:                 "My Companion",
+		CustomPrompt:               "",
+		CustomApprovedApps:         "",
 	}
 }
 

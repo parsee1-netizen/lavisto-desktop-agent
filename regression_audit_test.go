@@ -2,6 +2,10 @@ package main
 
 import (
 	"bytes"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -547,5 +551,68 @@ func TestFeatureCrashSafeBackupAndAutomaticRecovery(t *testing.T) {
 	healthRR := doAuthReq(handler, http.MethodGet, "/api/health", tok, nil)
 	if healthRR.Code != http.StatusOK || !strings.Contains(healthRR.Body.String(), "Restored last good") {
 		t.Fatalf("expected recoveryNotice in GET /api/health, got %d: %s", healthRR.Code, healthRR.Body.String())
+	}
+}
+
+func TestAudit3UpdateSigningLicenseAntiForgeryAndReleaseHygiene(t *testing.T) {
+	// 1. Built-in Ed25519 public keys must be non-empty and valid 32-byte keys
+	updPubBytes, err := base64.StdEncoding.DecodeString(strings.TrimSpace(releaseManifestPubKeyB64))
+	if err != nil || len(updPubBytes) != ed25519.PublicKeySize {
+		t.Fatalf("embedded releaseManifestPubKeyB64 must be a valid 32-byte Ed25519 public key")
+	}
+	licPubBytes, err := base64.StdEncoding.DecodeString(strings.TrimSpace(licenseVerifyPubKeyB64))
+	if err != nil || len(licPubBytes) != ed25519.PublicKeySize {
+		t.Fatalf("embedded licenseVerifyPubKeyB64 must be a valid 32-byte Ed25519 public key")
+	}
+
+	// 2. Real version.json on disk must carry a valid Ed25519 signature verified by built-in releaseManifestPubKeyB64,
+	//    and tampering with version/downloadUrl/sha256 MUST fail verification.
+	rawVer, err := os.ReadFile("version.json")
+	if err != nil {
+		t.Fatalf("failed reading version.json: %v", err)
+	}
+	var m struct {
+		Version     string `json:"version"`
+		DownloadURL string `json:"downloadUrl"`
+		SHA256      string `json:"sha256"`
+		Signature   string `json:"signature"`
+	}
+	if err := json.Unmarshal(rawVer, &m); err != nil {
+		t.Fatalf("invalid version.json: %v", err)
+	}
+	if err := VerifyUpdateManifestSignature(m.Version, m.DownloadURL, m.SHA256, m.Signature, releaseManifestPubKeyB64); err != nil {
+		t.Fatalf("real version.json must verify against built-in releaseManifestPubKeyB64: %v", err)
+	}
+	if err := VerifyUpdateManifestSignature("9.9.9", m.DownloadURL, m.SHA256, m.Signature, releaseManifestPubKeyB64); err == nil {
+		t.Fatal("tampered version must fail Ed25519 signature check")
+	}
+	if err := VerifyUpdateManifestSignature(m.Version, m.DownloadURL, strings.Repeat("0", 64), m.Signature, releaseManifestPubKeyB64); err == nil {
+		t.Fatal("tampered sha256 must fail Ed25519 signature check")
+	}
+
+	// 3. Attacker setting LAVISTO_LICENSE_PUBKEY_B64 or LAVISTO_LICENSE_SECRET env vars MUST NOT be able to forge a license
+	attackerPub, attackerPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("ed25519.GenerateKey failed: %v", err)
+	}
+	forgedKey, err := GenerateEd25519LicenseKey("team", "ATTACKER1", "20991231", attackerPriv)
+	if err != nil {
+		t.Fatalf("GenerateEd25519LicenseKey failed: %v", err)
+	}
+	t.Setenv("LAVISTO_LICENSE_PUBKEY_B64", base64.StdEncoding.EncodeToString(attackerPub))
+	t.Setenv("LAVISTO_LICENSE_SECRET", "forged-secret")
+	if _, err := ParseAndValidateSubscriptionLicense(forgedKey); err == nil {
+		t.Fatal("CRITICAL: attacker forged a paid Team license via environment variables")
+	}
+
+	// Static check: usage.go must never read LAVISTO_LICENSE_PUBKEY_B64 or LAVISTO_LICENSE_SECRET from env
+	usageSrc, err := os.ReadFile("usage.go")
+	if err != nil {
+		t.Fatalf("failed reading usage.go: %v", err)
+	}
+	for _, forbidden := range []string{"LAVISTO_LICENSE_PUBKEY_B64", "LAVISTO_LICENSE_SECRET"} {
+		if strings.Contains(string(usageSrc), forbidden) {
+			t.Fatalf("CRITICAL: usage.go must not reference runtime env override %s", forbidden)
+		}
 	}
 }

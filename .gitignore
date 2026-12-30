@@ -1,4 +1,9 @@
 frontend-build/node_modules/
-dist/LavistoAgent.exe
-dist/lavisto-dev
+dist/
+Lavisto-Agent-Setup.msi
+Lavisto-Agent-Setup.exe
+LavistoAgent.exe
 resource_windows_amd64.syso
+*.pfx
+*.p12
+*.key

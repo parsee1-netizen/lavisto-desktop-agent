@@ -2,8 +2,6 @@ package main
 
 import (
 	"crypto/ed25519"
-	"crypto/hmac"
-	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -17,15 +15,14 @@ import (
 	"time"
 )
 
-// Build-time injectable Ed25519 public key (base64 raw 32 bytes) used to verify
+// Official compile-time pinned Ed25519 public key (base64 raw 32 bytes) used to verify
 // offline-signed Lavisto subscription licenses without embedding any signing secret.
-// Override via: -ldflags="-X main.licenseVerifyPubKeyB64=<base64>"
-var licenseVerifyPubKeyB64 = ""
+// Runtime environment variable overrides are intentionally prohibited so local users
+// cannot swap in their own key to forge Pro/Team licenses.
+// Override ONLY at compile time via: -ldflags="-X main.licenseVerifyPubKeyB64=<base64>"
+var licenseVerifyPubKeyB64 = "1L/POkVX4EtGVAo5gBYDc97Rlf1vQAiYK0fVk00K6OA="
 
 func resolveLicenseVerifyPubKeyB64() string {
-	if envPub := strings.TrimSpace(os.Getenv("LAVISTO_LICENSE_PUBKEY_B64")); envPub != "" {
-		return envPub
-	}
 	return strings.TrimSpace(licenseVerifyPubKeyB64)
 }
 
@@ -438,12 +435,10 @@ func isAlnumASCII(s string) bool {
 	return true
 }
 
-// ParseAndValidateSubscriptionLicense verifies a signed license key.
-// Production builds verify asymmetric Ed25519 signatures using an embedded PUBLIC key
-// (licenseVerifyPubKeyB64 / LAVISTO_LICENSE_PUBKEY_B64) so no signing secret is ever
-// present in the source code or binary. If no Ed25519 public key is set, an explicit
-// LAVISTO_LICENSE_SECRET env var may be used for private enterprise/test deployments;
-// otherwise license activation fails closed (never falling back to a hardcoded secret).
+// ParseAndValidateSubscriptionLicense verifies an Ed25519-signed license key
+// strictly against the compile-time pinned Ed25519 public key (licenseVerifyPubKeyB64).
+// No signing secret exists in the source or binary, and runtime environment variables
+// cannot override the verification key.
 //
 // Supported formats:
 //   - LAVISTO-<TIER>-<ACCOUNT_ID>-<SIG_HEX>
@@ -491,27 +486,20 @@ func parseAndValidateSubscriptionLicenseAt(rawKey string, now time.Time) (Parsed
 		return ParsedLicense{}, errors.New("incomplete license key")
 	}
 
-	if pubB64 := resolveLicenseVerifyPubKeyB64(); pubB64 != "" {
-		pubBytes, err := base64.StdEncoding.DecodeString(pubB64)
-		if err != nil || len(pubBytes) != ed25519.PublicKeySize {
-			return ParsedLicense{}, errors.New("invalid embedded license verification public key")
-		}
-		sigBytes, err := hex.DecodeString(providedSig)
-		if err != nil || len(sigBytes) != ed25519.SignatureSize {
-			return ParsedLicense{}, errors.New("license key signature is invalid — please check your subscription receipt")
-		}
-		if !ed25519.Verify(ed25519.PublicKey(pubBytes), []byte(payload), sigBytes) {
-			return ParsedLicense{}, errors.New("license key signature is invalid — please check your subscription receipt")
-		}
-	} else if secret := strings.TrimSpace(os.Getenv("LAVISTO_LICENSE_SECRET")); secret != "" {
-		mac := hmac.New(sha256.New, []byte(secret))
-		mac.Write([]byte(payload))
-		expectedSig := strings.ToUpper(hex.EncodeToString(mac.Sum(nil))[:8])
-		if !hmac.Equal([]byte(providedSig), []byte(expectedSig)) {
-			return ParsedLicense{}, errors.New("license key signature is invalid — please check your subscription receipt")
-		}
-	} else {
+	pubB64 := resolveLicenseVerifyPubKeyB64()
+	if pubB64 == "" {
 		return ParsedLicense{}, errors.New("license verification key is not configured in this build — use BYOK (Own Gemini Key) or install an official signed Lavisto release")
+	}
+	pubBytes, err := base64.StdEncoding.DecodeString(pubB64)
+	if err != nil || len(pubBytes) != ed25519.PublicKeySize {
+		return ParsedLicense{}, errors.New("invalid embedded license verification public key")
+	}
+	sigBytes, err := hex.DecodeString(providedSig)
+	if err != nil || len(sigBytes) != ed25519.SignatureSize {
+		return ParsedLicense{}, errors.New("license key signature is invalid — please check your subscription receipt")
+	}
+	if !ed25519.Verify(ed25519.PublicKey(pubBytes), []byte(payload), sigBytes) {
+		return ParsedLicense{}, errors.New("license key signature is invalid — please check your subscription receipt")
 	}
 
 	if expiresAt != "" && isLicenseExpired(expiresAt, now) {
@@ -547,36 +535,6 @@ func GenerateEd25519LicenseKey(tier, accountID, expiresYYYYMMDD string, privKey 
 	}
 	sig := ed25519.Sign(privKey, []byte(payload))
 	return fmt.Sprintf("%s-%s", payload, strings.ToUpper(hex.EncodeToString(sig))), nil
-}
-
-// GenerateSignedLicenseKey creates a valid 4-part HMAC-signed license key using an explicit non-empty secret.
-func GenerateSignedLicenseKey(tier, accountID, secret string) string {
-	sec := strings.TrimSpace(secret)
-	if sec == "" {
-		return ""
-	}
-	t := strings.ToUpper(strings.TrimSpace(tier))
-	acct := strings.ToUpper(strings.TrimSpace(accountID))
-	mac := hmac.New(sha256.New, []byte(sec))
-	mac.Write([]byte("LAVISTO-" + t + "-" + acct))
-	sig := strings.ToUpper(hex.EncodeToString(mac.Sum(nil))[:8])
-	return fmt.Sprintf("LAVISTO-%s-%s-%s", t, acct, sig)
-}
-
-// GenerateSignedLicenseKeyWithExpiry creates a valid 5-part HMAC-signed license key using an explicit non-empty secret.
-func GenerateSignedLicenseKeyWithExpiry(tier, accountID, expiresYYYYMMDD, secret string) string {
-	sec := strings.TrimSpace(secret)
-	if sec == "" {
-		return ""
-	}
-	t := strings.ToUpper(strings.TrimSpace(tier))
-	acct := strings.ToUpper(strings.TrimSpace(accountID))
-	exp := strings.TrimSpace(expiresYYYYMMDD)
-	payload := fmt.Sprintf("LAVISTO-%s-%s-%s", t, acct, exp)
-	mac := hmac.New(sha256.New, []byte(sec))
-	mac.Write([]byte(payload))
-	sig := strings.ToUpper(hex.EncodeToString(mac.Sum(nil))[:8])
-	return fmt.Sprintf("%s-%s", payload, sig)
 }
 
 func computeQuotaFromTotals(month UsageTotals, plan PlanEntitlements) QuotaStatus {

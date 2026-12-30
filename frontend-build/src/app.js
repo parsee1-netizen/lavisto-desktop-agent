@@ -137,10 +137,29 @@ const els = {
   toggleAllowScreen: document.getElementById("toggle-allow-screen"),
   toggleAllowClipboard: document.getElementById("toggle-allow-clipboard"),
   toggleSensitiveMask: document.getElementById("toggle-sensitive-mask"),
+  toggleConfirmAIActions: document.getElementById("toggle-confirm-ai-actions"),
   inputNeverWatch: document.getElementById("input-never-watch"),
   btnAddNeverWatch: document.getElementById("btn-add-never-watch"),
   btnBlockActiveApp: document.getElementById("btn-block-active-app"),
   neverWatchList: document.getElementById("never-watch-list"),
+  firstRunPrivacyModal: document.getElementById("first-run-privacy-modal"),
+  onboardCamera: document.getElementById("onboard-camera"),
+  onboardMic: document.getElementById("onboard-mic"),
+  onboardScreen: document.getElementById("onboard-screen"),
+  onboardAutoConnect: document.getElementById("onboard-autoconnect"),
+  onboardConfirmAI: document.getElementById("onboard-confirm-ai"),
+  btnOnboardSave: document.getElementById("btn-onboard-save"),
+  btnOnboardAllOff: document.getElementById("btn-onboard-all-off"),
+  sentCountsBar: document.getElementById("sent-counts-bar"),
+  sentLogList: document.getElementById("sent-log-list"),
+  btnRefreshSent: document.getElementById("btn-refresh-sent"),
+  btnClearSent: document.getElementById("btn-clear-sent"),
+  lessonSubjectInput: document.getElementById("lesson-subject-input"),
+  btnLessonStart: document.getElementById("btn-lesson-start"),
+  btnLessonFinish: document.getElementById("btn-lesson-finish"),
+  lessonActiveBanner: document.getElementById("lesson-active-banner"),
+  lessonCount: document.getElementById("lesson-count"),
+  lessonRecapList: document.getElementById("lesson-recap-list"),
   toggleCopilotTakeover: document.getElementById("toggle-copilot-takeover"),
   copilotStatusPill: document.getElementById("copilot-status-pill"),
   btnDockCopilot: document.getElementById("btn-dock-copilot"),
@@ -1786,11 +1805,24 @@ async function runRoutineByQuery(query, fromTool = false) {
 }
 
 async function readLocalFileIntoLive(path, displayName, question = "", fromTool = false) {
+  let confirmed = !fromTool;
+  if (fromTool && state.config?.confirmAIActions !== false) {
+    confirmed = await requestActionConfirmation(
+      `Allow AI to Read "${displayName || path}"?`,
+      "The AI requested reading a local file from your PC and sending its contents to Google Gemini.",
+      [`File: ${path}`, "Only approve if you asked Lavisto to read this file (protects against prompt injection)."],
+      "Approve & Read File"
+    );
+    if (!confirmed) {
+      return { ok: false, cancelledByUser: true };
+    }
+  }
   showToolToast(`Reading ${displayName || path} with Gemini...`);
   const res = await api("/api/files/read", {
     method: "POST",
-    body: JSON.stringify({ path, question }),
+    body: JSON.stringify({ path, question, aiInitiated: fromTool, confirmed }),
   });
+  loadSentLogUI();
   const info = res.result || {};
   state.droppedFile = info;
   const shortName = (displayName || info.filename || "file");
@@ -2350,16 +2382,51 @@ async function handleFunctionCall(ev) {
       state.lastActiveApp = data.activeApp || "";
       result = { active_window_title: data.activeWindow || "Windows Desktop", active_app: data.activeApp || "" };
     } else if (name === "capture_desktop_screen") {
-      showToolToast("Looking at your Windows screen...");
-      const shot = await api("/api/desktop/screenshot?mode=live");
-      if (state.session && shot.data) {
-        await state.session.send({ event_type: "input.video.append", data: shot.data, mime_type: "image/jpeg" });
+      let confirmed = state.config?.confirmAIActions === false;
+      if (!confirmed) {
+        confirmed = await requestActionConfirmation(
+          "Allow AI to Capture Your Screen?",
+          "The AI requested taking a desktop screenshot to send to Google Gemini (visible private windows will be blurred automatically).",
+          ["Only approve if you asked Lavisto to look at your screen."],
+          "Approve Screenshot"
+        );
       }
-      result = { ok: true, note: "Fresh desktop screenshot sent to your visual stream." };
+      if (!confirmed) {
+        result = { ok: false, cancelledByUser: true };
+      } else {
+        showToolToast("Looking at your Windows screen...");
+        const shot = await api("/api/desktop/screenshot?mode=live&aiInitiated=1&confirmed=1&source=ai_tool");
+        if (state.session && shot.data) {
+          await state.session.send({ event_type: "input.video.append", data: shot.data, mime_type: "image/jpeg" });
+        }
+        loadSentLogUI();
+        const blurredCount = Array.isArray(shot.redactedWindows) ? shot.redactedWindows.length : 0;
+        result = {
+          ok: true,
+          blurredPrivateWindows: blurredCount,
+          note: blurredCount > 0
+            ? `Fresh desktop screenshot sent (${blurredCount} private window(s) automatically blurred).`
+            : "Fresh desktop screenshot sent to your visual stream.",
+        };
+      }
     } else if (name === "read_clipboard") {
-      showToolToast("Reading your Windows clipboard...");
-      const clip = await api("/api/desktop/clipboard");
-      result = { ok: true, text: clip.text || "(clipboard is empty)" };
+      let confirmed = state.config?.confirmAIActions === false;
+      if (!confirmed) {
+        confirmed = await requestActionConfirmation(
+          "Allow AI to Read Your Clipboard?",
+          "The AI requested reading your Windows clipboard text (passwords and secrets are automatically blocked).",
+          ["Only approve if you intentionally copied text for Lavisto to inspect."],
+          "Approve Clipboard Read"
+        );
+      }
+      if (!confirmed) {
+        result = { ok: false, cancelledByUser: true };
+      } else {
+        showToolToast("Reading your Windows clipboard...");
+        const clip = await api("/api/desktop/clipboard?aiInitiated=1&confirmed=1");
+        loadSentLogUI();
+        result = { ok: true, text: clip.text || "(clipboard is empty)" };
+      }
     } else if (name === "copy_to_clipboard") {
       const text = args?.text || "";
       showToolToast("Copied to Windows clipboard");
@@ -2369,20 +2436,23 @@ async function handleFunctionCall(ev) {
       const target = args?.target || "";
       try {
         showToolToast(`Opening ${target}...`);
-        await api("/api/desktop/open", { method: "POST", body: JSON.stringify({ target }) });
+        await api("/api/desktop/open", { method: "POST", body: JSON.stringify({ target, aiInitiated: true }) });
         result = { ok: true, opened: target };
       } catch (openErr) {
         if (String(openErr.message || "").toLowerCase().includes("confirmation")) {
+          const isURL = /^https?:\/\//i.test(target);
           const ok = await requestActionConfirmation(
-            `Launch Custom App "${target}"?`,
-            "Lavisto requested launching a custom-approved application on your desktop.",
-            [`Target: ${target}`, "Only approve if you requested opening this application."],
-            "Approve & Launch"
+            isURL ? "Allow AI to Open External Link?" : `Launch Custom App "${target}"?`,
+            isURL
+              ? "The AI requested opening an external website in your browser. Verify the destination before approving."
+              : "Lavisto requested launching a custom-approved application on your desktop.",
+            [`Target: ${target}`, "Only approve if you requested opening this link or app (blocks prompt-injection leaks)."],
+            isURL ? "Approve & Open Link" : "Approve & Launch"
           );
           if (!ok) {
             result = { ok: false, cancelledByUser: true };
           } else {
-            await api("/api/desktop/open", { method: "POST", body: JSON.stringify({ target, confirmed: true }) });
+            await api("/api/desktop/open", { method: "POST", body: JSON.stringify({ target, aiInitiated: true, confirmed: true }) });
             result = { ok: true, opened: target };
           }
         } else {
@@ -2686,6 +2756,10 @@ document.addEventListener("visibilitychange", () => {
 
 async function startLiveSession(forceMediaRebuild = false) {
   if (state.isConnecting || state.isLive) return;
+  if (state.config && !state.config.privacyOnboardingCompleted) {
+    openFirstRunPrivacyModal();
+    return;
+  }
   if (state.config?.privacyPaused) {
     showToolToast("Privacy Pause is ON — click the Shield icon (or Ctrl+Shift+P) to resume sensors first.");
     return;
@@ -2710,6 +2784,15 @@ async function startLiveSession(forceMediaRebuild = false) {
     state.authToken = authToken;
     scheduleTokenRenewal(tokenExpiresAt);
     await connectWebRTC(interactionId, authToken, mediaStream);
+    api("/api/transparency/sent", {
+      method: "POST",
+      body: JSON.stringify({
+        kind: "live_session",
+        source: "gemini_live_webrtc",
+        summary: `Started Gemini Live session (camera=${state.cameraOn && state.config?.allowCamera ? "on" : "off"}, mic=${state.micOn && state.config?.allowMicrophone ? "on" : "off"})`,
+        userConfirmed: true,
+      }),
+    }).then(() => loadSentLogUI()).catch(() => {});
   } catch (err) {
     state.isConnecting = false;
     state.isLive = false;
@@ -4019,7 +4102,7 @@ els.btnChangeKey.addEventListener("click", () => {
 els.btnCancelKey.addEventListener("click", () => els.setupModal.classList.add("hidden"));
 
 els.btnGetKey.addEventListener("click", () => {
-  api("/api/desktop/open", { method: "POST", body: JSON.stringify({ target: "https://aistudio.google.com/apikey" }) }).catch(() => {
+  api("/api/desktop/open", { method: "POST", body: JSON.stringify({ target: "https://aistudio.google.com/apikey", confirmed: true }) }).catch(() => {
     window.open("https://aistudio.google.com/apikey", "_blank");
   });
 });
@@ -4041,13 +4124,312 @@ els.btnSaveKey.addEventListener("click", async () => {
     els.keyStatusText.textContent = `Connected (${key.slice(0, 4)}...${key.slice(-4)})`;
     showError("");
     els.setupModal.classList.add("hidden");
-    await startLiveSession();
+    if (!state.config?.privacyOnboardingCompleted) {
+      openFirstRunPrivacyModal();
+    } else {
+      await startLiveSession();
+    }
   } catch (err) {
     els.setupError.textContent = err.message;
     els.setupError.classList.remove("hidden");
   } finally {
     els.btnSaveKey.disabled = false;
     els.btnSaveKey.textContent = "Verify & Start Seeing Me";
+  }
+});
+
+els.toggleConfirmAIActions?.addEventListener("change", () =>
+  patchPrivacyToggle("confirmAIActions", els.toggleConfirmAIActions.checked, "Ask before AI acts")
+);
+
+// =========================================================================
+// Feature 1: First-Run Privacy & Sensor Consent Screen
+// =========================================================================
+function openFirstRunPrivacyModal() {
+  if (!els.firstRunPrivacyModal) return;
+  if (els.onboardCamera) els.onboardCamera.checked = !!state.config?.cameraEnabled && !!state.config?.allowCamera;
+  if (els.onboardMic) els.onboardMic.checked = state.config?.allowMicrophone !== false;
+  if (els.onboardScreen) els.onboardScreen.checked = false;
+  if (els.onboardAutoConnect) els.onboardAutoConnect.checked = !!state.config?.autoConnect;
+  if (els.onboardConfirmAI) els.onboardConfirmAI.checked = state.config?.confirmAIActions !== false;
+  els.firstRunPrivacyModal.classList.remove("hidden");
+}
+
+async function saveFirstRunPrivacy(allOff = false) {
+  const allowCam = allOff ? false : !!els.onboardCamera?.checked;
+  const allowMic = allOff ? false : !!els.onboardMic?.checked;
+  const allowScreen = allOff ? false : !!els.onboardScreen?.checked;
+  const autoConn = allOff ? false : !!els.onboardAutoConnect?.checked;
+  const confirmAI = allOff ? true : (els.onboardConfirmAI ? !!els.onboardConfirmAI.checked : true);
+  try {
+    const res = await api("/api/privacy", {
+      method: "POST",
+      body: JSON.stringify({
+        privacyOnboardingCompleted: true,
+        allowCamera: allowCam,
+        cameraEnabled: allowCam,
+        allowMicrophone: allowMic,
+        micEnabled: allowMic,
+        allowScreenCapture: allowScreen,
+        autoConnect: autoConn,
+        confirmAIActions: confirmAI,
+      }),
+    });
+    if (res.config) state.config = res.config;
+    state.camEnabled = allowCam;
+    state.micEnabled = allowMic;
+    if (els.toggleAllowCam) els.toggleAllowCam.checked = allowCam;
+    if (els.toggleAllowMic) els.toggleAllowMic.checked = allowMic;
+    if (els.toggleAllowScreen) els.toggleAllowScreen.checked = allowScreen;
+    if (els.toggleAutoConnect) els.toggleAutoConnect.checked = autoConn;
+    if (els.toggleConfirmAIActions) els.toggleConfirmAIActions.checked = confirmAI;
+    els.firstRunPrivacyModal?.classList.add("hidden");
+    updatePrivacyUI();
+    updateMediaButtons();
+    refreshMediaDevices();
+    showToolToast(allOff ? "Privacy saved — all sensors OFF." : "Privacy preferences saved.");
+    if (!state.hasApiKey) {
+      els.setupModal.classList.remove("hidden");
+    } else if (autoConn && !state.config?.privacyPaused) {
+      startLiveSession();
+    } else {
+      setStatus("idle", "Ready · Click Go Live");
+    }
+  } catch (err) {
+    showError(err.message);
+  }
+}
+
+els.btnOnboardSave?.addEventListener("click", () => saveFirstRunPrivacy(false));
+els.btnOnboardAllOff?.addEventListener("click", () => saveFirstRunPrivacy(true));
+
+// =========================================================================
+// Feature 2: "What Was Sent to Google" Live Transparency Panel
+// =========================================================================
+let activeSentFilter = "all";
+
+async function loadSentLogUI(filter = activeSentFilter) {
+  if (!els.sentLogList) return;
+  activeSentFilter = filter || "all";
+  try {
+    const q = activeSentFilter === "all" ? "" : `?kind=${encodeURIComponent(activeSentFilter)}`;
+    const data = await api(`/api/transparency/sent${q}`);
+    const entries = Array.isArray(data.entries) ? data.entries : [];
+    const counts = data.counts || {};
+    if (els.sentCountsBar) {
+      els.sentCountsBar.textContent = `${counts.total || 0} total · ${counts.screenshot || 0} shots · ${counts.file || 0} files · ${counts.clipboard || 0} clip`;
+    }
+    els.sentLogList.innerHTML = "";
+    if (!entries.length) {
+      els.sentLogList.innerHTML = `<div class="tiny muted">Nothing in this category has been sent to Google yet.</div>`;
+      return;
+    }
+    for (const item of entries.slice(0, 40)) {
+      const row = document.createElement("div");
+      row.className = "audit-row";
+      const timeStr = item.timestamp ? new Date(item.timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "";
+      const redactedText = Array.isArray(item.redactedWindows) && item.redactedWindows.length
+        ? ` · Blurred: ${item.redactedWindows.join(", ")}`
+        : "";
+      const badge = document.createElement("strong");
+      badge.textContent = `[${String(item.kind || "data").toUpperCase()}] `;
+      const desc = document.createElement("span");
+      desc.textContent = `${item.summary || item.source || "Payload"}${redactedText}`;
+      const meta = document.createElement("div");
+      meta.className = "tiny muted";
+      meta.textContent = `${timeStr} · ${item.destination || "Google Gemini API"}${item.userConfirmed ? " · User confirmed" : ""}`;
+      row.appendChild(badge);
+      row.appendChild(desc);
+      row.appendChild(meta);
+      els.sentLogList.appendChild(row);
+    }
+  } catch {
+    // Non-fatal UI poll failure
+  }
+}
+
+document.querySelectorAll(".sent-filter-btn").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll(".sent-filter-btn").forEach((b) => b.classList.remove("active"));
+    btn.classList.add("active");
+    loadSentLogUI(btn.dataset.sentFilter || "all");
+  });
+});
+els.btnRefreshSent?.addEventListener("click", () => loadSentLogUI(activeSentFilter));
+els.btnClearSent?.addEventListener("click", async () => {
+  try {
+    await api("/api/transparency/sent", { method: "DELETE" });
+    loadSentLogUI(activeSentFilter);
+    showToolToast("Cleared outbound transparency log.");
+  } catch (err) {
+    showError(err.message);
+  }
+});
+
+// =========================================================================
+// Feature 4: Paint Coaching Lesson Recaps (Steps + Before/After Pictures)
+// =========================================================================
+const lessonBlobUrls = new Map();
+
+async function fetchLessonImageBlobUrl(lessonId, kind) {
+  const cacheKey = `${lessonId}:${kind}`;
+  if (lessonBlobUrls.has(cacheKey)) return lessonBlobUrls.get(cacheKey);
+  const headers = SESSION_TOKEN ? { "X-Lavisto-Token": SESSION_TOKEN } : {};
+  const res = await fetch(`/api/lessons/image?id=${encodeURIComponent(lessonId)}&kind=${encodeURIComponent(kind)}`, { headers });
+  if (!res.ok) return "";
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  lessonBlobUrls.set(cacheKey, url);
+  return url;
+}
+
+function updateActiveLessonUI(active) {
+  const hasActive = !!active;
+  els.btnLessonFinish?.classList.toggle("hidden", !hasActive);
+  els.lessonActiveBanner?.classList.toggle("hidden", !hasActive);
+  if (hasActive && els.lessonActiveBanner) {
+    const stepCount = Array.isArray(active.steps) ? active.steps.length : 0;
+    els.lessonActiveBanner.textContent = `Active Lesson: "${active.subject}" (${stepCount} step${stepCount === 1 ? "" : "s"} recorded) — click Save Recap when done!`;
+  }
+}
+
+async function loadLessonsUI() {
+  if (!els.lessonRecapList) return;
+  try {
+    const data = await api("/api/lessons");
+    updateActiveLessonUI(data.active || null);
+    const items = Array.isArray(data.items) ? data.items : [];
+    if (els.lessonCount) els.lessonCount.textContent = `${items.length} saved`;
+    els.lessonRecapList.innerHTML = "";
+    if (!items.length) {
+      els.lessonRecapList.innerHTML = `<div class="tiny muted">Start a Paint lesson to capture before/after pictures and coaching steps so you can practice again.</div>`;
+      return;
+    }
+    for (const lsn of items.slice(0, 10)) {
+      const card = document.createElement("div");
+      card.className = "list-card";
+      card.style.flexDirection = "column";
+      card.style.alignItems = "stretch";
+      card.style.gap = "6px";
+
+      const head = document.createElement("div");
+      head.style.display = "flex";
+      head.style.justifyContent = "space-between";
+      head.style.alignItems = "center";
+      head.style.gap = "6px";
+
+      const titleWrap = document.createElement("div");
+      const title = document.createElement("strong");
+      title.textContent = lsn.subject || "Paint Lesson";
+      const sub = document.createElement("div");
+      sub.className = "tiny muted";
+      const stepN = Array.isArray(lsn.steps) ? lsn.steps.length : 0;
+      const mins = lsn.durationSec ? `${Math.max(1, Math.round(lsn.durationSec / 60))}m` : "";
+      sub.textContent = `${lsn.appName || "Paint"} · ${stepN} step${stepN === 1 ? "" : "s"}${mins ? " · " + mins : ""}`;
+      titleWrap.appendChild(title);
+      titleWrap.appendChild(sub);
+
+      const actions = document.createElement("div");
+      actions.className = "chip-row";
+      const btnPractice = document.createElement("button");
+      btnPractice.type = "button";
+      btnPractice.className = "chip-btn";
+      btnPractice.textContent = "Practice Again";
+      btnPractice.addEventListener("click", async () => {
+        if (els.lessonSubjectInput) els.lessonSubjectInput.value = lsn.subject || "";
+        await startPaintLesson(lsn.subject || "Paint practice");
+        try {
+          await api("/api/desktop/canvas-guide", {
+            method: "POST",
+            body: JSON.stringify({ subject: lsn.subject || "simple drawing", durationSec: 90 }),
+          });
+          loadLessonsUI();
+        } catch {}
+      });
+      const btnDel = document.createElement("button");
+      btnDel.type = "button";
+      btnDel.className = "chip-btn";
+      btnDel.textContent = "×";
+      btnDel.title = "Delete lesson recap";
+      btnDel.addEventListener("click", async () => {
+        await api(`/api/lessons?id=${encodeURIComponent(lsn.id)}`, { method: "DELETE" });
+        loadLessonsUI();
+      });
+      actions.appendChild(btnPractice);
+      actions.appendChild(btnDel);
+
+      head.appendChild(titleWrap);
+      head.appendChild(actions);
+      card.appendChild(head);
+
+      if (lsn.hasBefore || lsn.hasAfter) {
+        const thumbs = document.createElement("div");
+        thumbs.style.display = "grid";
+        thumbs.style.gridTemplateColumns = "1fr 1fr";
+        thumbs.style.gap = "6px";
+        for (const kind of ["before", "after"]) {
+          if ((kind === "before" && !lsn.hasBefore) || (kind === "after" && !lsn.hasAfter)) continue;
+          const wrap = document.createElement("div");
+          const lbl = document.createElement("div");
+          lbl.className = "tiny muted";
+          lbl.textContent = kind === "before" ? "Before" : "After";
+          const img = document.createElement("img");
+          img.alt = `${lsn.subject} ${kind}`;
+          img.style.width = "100%";
+          img.style.height = "68px";
+          img.style.objectFit = "cover";
+          img.style.borderRadius = "6px";
+          img.style.border = "1px solid rgba(255,255,255,0.12)";
+          fetchLessonImageBlobUrl(lsn.id, kind).then((u) => { if (u) img.src = u; }).catch(() => {});
+          wrap.appendChild(lbl);
+          wrap.appendChild(img);
+          thumbs.appendChild(wrap);
+        }
+        card.appendChild(thumbs);
+      }
+
+      if (Array.isArray(lsn.steps) && lsn.steps.length) {
+        const ol = document.createElement("ol");
+        ol.className = "tiny muted";
+        ol.style.margin = "2px 0 0 16px";
+        ol.style.padding = "0";
+        for (const st of lsn.steps.slice(0, 6)) {
+          const li = document.createElement("li");
+          li.textContent = st.text || "";
+          ol.appendChild(li);
+        }
+        card.appendChild(ol);
+      }
+      els.lessonRecapList.appendChild(card);
+    }
+  } catch {
+    // Non-fatal
+  }
+}
+
+async function startPaintLesson(subjectOverride = "") {
+  const subject = String(subjectOverride || els.lessonSubjectInput?.value || "").trim() || "Paint Practice";
+  try {
+    const res = await api("/api/lessons/start", {
+      method: "POST",
+      body: JSON.stringify({ subject }),
+    });
+    updateActiveLessonUI(res.lesson);
+    showToolToast(`Paint lesson started: "${subject}" (before snapshot captured)`);
+  } catch (err) {
+    showError(err.message);
+  }
+}
+
+els.btnLessonStart?.addEventListener("click", () => startPaintLesson());
+els.btnLessonFinish?.addEventListener("click", async () => {
+  try {
+    await api("/api/lessons/finish", { method: "POST", body: JSON.stringify({}) });
+    if (els.lessonSubjectInput) els.lessonSubjectInput.value = "";
+    showToolToast("Saved Paint lesson recap with before & after pictures!");
+    loadLessonsUI();
+  } catch (err) {
+    showError(err.message);
   }
 });
 
@@ -4145,7 +4527,7 @@ async function boot() {
     state.hasApiKey = !!data.hasApiKey;
     state.maskedKey = data.maskedKey || "";
     state.micEnabled = data.config.micEnabled !== false && data.config.allowMicrophone !== false;
-    state.camEnabled = data.config.cameraEnabled !== false && data.config.allowCamera !== false;
+    state.camEnabled = !!data.config.cameraEnabled && data.config.allowCamera !== false;
     state.screenWatch = !!data.config.continuousScreenWatch && !!data.config.screenMonitorConsent && data.config.allowScreenCapture !== false && !data.config.privacyPaused;
     state.sysAudioEnabled = !!data.config.systemAudioEnabled;
 
@@ -4177,11 +4559,12 @@ async function boot() {
     if (els.toggleAllowScreen) els.toggleAllowScreen.checked = data.config.allowScreenCapture !== false;
     if (els.toggleAllowClipboard) els.toggleAllowClipboard.checked = data.config.allowClipboard !== false;
     if (els.toggleSensitiveMask) els.toggleSensitiveMask.checked = data.config.sensitiveWindowMask !== false;
+    if (els.toggleConfirmAIActions) els.toggleConfirmAIActions.checked = data.config.confirmAIActions !== false;
     api("/api/desktop/copilot").then(updateCopilotPill).catch(() => {});
     els.sliderOpacity.value = String(data.config.opacity || 100);
     els.opacityVal.textContent = `${data.config.opacity || 100}%`;
     els.toggleAutoMute.checked = data.config.autoMuteMeetings !== false;
-    els.toggleAutoConnect.checked = data.config.autoConnect !== false;
+    els.toggleAutoConnect.checked = !!data.config.autoConnect;
     els.toggleAutoStart.checked = !!data.config.startWithWindows;
     if (els.toggleStartMinimized) els.toggleStartMinimized.checked = !!data.config.startMinimized;
     els.inputCustomApps.value = data.config.customApprovedApps || "";
@@ -4204,7 +4587,11 @@ async function boot() {
     loadNotesUI();
     loadUsageUI();
     loadAuditLogUI();
-    refreshMediaDevices();
+    loadSentLogUI();
+    loadLessonsUI();
+    if (data.config.privacyOnboardingCompleted) {
+      refreshMediaDevices();
+    }
     syncWellnessTimer();
 
     state.desktopPollTimer = setInterval(pollDesktopStatus, 1500);
@@ -4218,16 +4605,22 @@ async function boot() {
       showError(data.securityWarning);
     }
 
-    if (!state.hasApiKey) {
+    // First-run privacy screen ALWAYS comes first before any camera, mic, screen, or live session starts
+    if (!data.config.privacyOnboardingCompleted) {
+      openFirstRunPrivacyModal();
+      setStatus("idle", "Choose Privacy Settings");
+    } else if (!state.hasApiKey) {
       if (data.securityWarning) {
         els.setupError.textContent = data.securityWarning;
         els.setupError.classList.remove("hidden");
       }
       els.setupModal.classList.remove("hidden");
-    } else if (data.config.autoConnect !== false && !data.config.privacyPaused) {
+    } else if (!!data.config.autoConnect && !data.config.privacyPaused) {
       startLiveSession();
     } else if (data.config.privacyPaused) {
       setStatus("idle", "Privacy Paused");
+    } else {
+      setStatus("idle", "Ready · Click Go Live");
     }
   } catch (err) {
     showError("Failed to initialize Lavisto Agent: " + err.message);

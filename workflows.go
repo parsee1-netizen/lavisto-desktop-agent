@@ -921,10 +921,7 @@ func AnalyzeDroppedFileWithGemini(apiKey string, client *http.Client, filename, 
 			"data":      dataB64,
 		})
 	} else if strings.TrimSpace(textContent) != "" {
-		snippet := textContent
-		if len(snippet) > 48000 {
-			snippet = snippet[:48000] + "\n...[truncated]..."
-		}
+		snippet := TruncateRunes(textContent, 48000, "\n...[truncated]...")
 		inputs = append(inputs, map[string]any{
 			"type": "text",
 			"text": fmt.Sprintf("File contents (%s):\n\n%s", filename, snippet),

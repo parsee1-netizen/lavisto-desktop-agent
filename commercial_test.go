@@ -16,28 +16,47 @@ import (
 	"time"
 )
 
+func setTestLicenseVerifyPubKey(t *testing.T, pubB64 string) {
+	t.Helper()
+	prev := licenseVerifyPubKeyB64
+	licenseVerifyPubKeyB64 = pubB64
+	t.Cleanup(func() {
+		licenseVerifyPubKeyB64 = prev
+	})
+}
+
 func setupTestEd25519LicenseKeypair(t *testing.T) (ed25519.PublicKey, ed25519.PrivateKey) {
 	t.Helper()
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatalf("ed25519.GenerateKey failed: %v", err)
 	}
-	t.Setenv("LAVISTO_LICENSE_PUBKEY_B64", base64.StdEncoding.EncodeToString(pub))
-	t.Setenv("LAVISTO_LICENSE_SECRET", "")
+	setTestLicenseVerifyPubKey(t, base64.StdEncoding.EncodeToString(pub))
 	return pub, priv
 }
 
 func TestStage6LicenseValidationAndMasking(t *testing.T) {
 	now := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
 
-	// 0. Fail-closed when NO verification key is configured (no hardcoded secret!)
-	t.Setenv("LAVISTO_LICENSE_PUBKEY_B64", "")
-	t.Setenv("LAVISTO_LICENSE_SECRET", "")
-	if key := GenerateSignedLicenseKey("pro", "ACC998811", ""); key != "" {
-		t.Fatalf("GenerateSignedLicenseKey with empty secret must return empty string, got %q", key)
+	// 0a. Runtime env vars MUST NOT allow forging a license key against the pinned key or empty key
+	attackerPub, attackerPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("ed25519.GenerateKey failed: %v", err)
 	}
-	if _, err := parseAndValidateSubscriptionLicenseAt("LAVISTO-PRO-ACC998811-12345678", now); err == nil {
-		t.Fatal("expected license verification to fail closed when no public key or secret is configured")
+	forgedTeamKey, err := GenerateEd25519LicenseKey("team", "FORGED123", "", attackerPriv)
+	if err != nil {
+		t.Fatalf("GenerateEd25519LicenseKey failed: %v", err)
+	}
+	t.Setenv("LAVISTO_LICENSE_PUBKEY_B64", base64.StdEncoding.EncodeToString(attackerPub))
+	t.Setenv("LAVISTO_LICENSE_SECRET", "attacker-secret")
+	if _, err := parseAndValidateSubscriptionLicenseAt(forgedTeamKey, now); err == nil {
+		t.Fatal("CRITICAL: attacker forged a Team license by overriding LAVISTO_LICENSE_PUBKEY_B64 env var")
+	}
+
+	// 0b. Fail-closed when compile-time key is empty (even if env vars are set!)
+	setTestLicenseVerifyPubKey(t, "")
+	if _, err := parseAndValidateSubscriptionLicenseAt(forgedTeamKey, now); err == nil {
+		t.Fatal("expected license verification to fail closed when compile-time public key is empty")
 	}
 
 	_, priv := setupTestEd25519LicenseKeypair(t)
@@ -360,6 +379,11 @@ func TestStage6VerifiedUpdateFlow(t *testing.T) {
 	}
 
 	// 0. When releaseManifestPubKeyB64 is UNSET, update check & download MUST FAIL CLOSED!
+	prevReleasePub := releaseManifestPubKeyB64
+	releaseManifestPubKeyB64 = ""
+	t.Cleanup(func() {
+		releaseManifestPubKeyB64 = prevReleasePub
+	})
 	unconfiguredChk := doAuthReq(handler, http.MethodGet, "/api/update/check", tok, nil)
 	var uncfg struct {
 		UpdateAvailable bool `json:"updateAvailable"`
@@ -378,8 +402,9 @@ func TestStage6VerifiedUpdateFlow(t *testing.T) {
 	if unconfiguredDL.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 when release public key is unconfigured, got %d: %s", unconfiguredDL.Code, unconfiguredDL.Body.String())
 	}
+	releaseManifestPubKeyB64 = prevReleasePub
 
-	// Configure embedded Ed25519 release public key
+	// Configure test Ed25519 release public key
 	srv.releaseManifestPubKeyB64 = base64.StdEncoding.EncodeToString(updPub)
 
 	// 1. /api/update/check reports newer version + valid Ed25519 signature + SHA-256 requirement
