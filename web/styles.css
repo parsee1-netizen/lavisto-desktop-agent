@@ -1447,3 +1447,201 @@ kbd {
   border-radius: 999px;
   padding: 2px 8px;
 }
+
+/* Always-Visible Hardware & Capture Activity Strip */
+.sensor-bar {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  background: rgba(9, 12, 20, 0.88);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  flex-wrap: wrap;
+  z-index: 6;
+}
+
+.sensor-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.04);
+  color: #94a3b8;
+  user-select: none;
+}
+
+.sensor-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #475569;
+  flex-shrink: 0;
+}
+
+.sensor-pill.sensor-cam-live {
+  background: rgba(239, 68, 68, 0.22);
+  border-color: rgba(248, 113, 113, 0.65);
+  color: #fecaca;
+}
+.sensor-pill.sensor-cam-live .sensor-dot {
+  background: #ef4444;
+  box-shadow: 0 0 8px #ef4444;
+  animation: sensorPulse 1.3s ease-in-out infinite;
+}
+
+.sensor-pill.sensor-mic-live {
+  background: rgba(16, 185, 129, 0.22);
+  border-color: rgba(52, 211, 153, 0.65);
+  color: #a7f3d0;
+}
+.sensor-pill.sensor-mic-live .sensor-dot {
+  background: #10b981;
+  box-shadow: 0 0 8px #10b981;
+  animation: sensorPulse 1.3s ease-in-out infinite;
+}
+
+.sensor-pill.sensor-screen-live {
+  background: rgba(245, 158, 11, 0.24);
+  border-color: rgba(251, 191, 36, 0.72);
+  color: #fef08a;
+}
+.sensor-pill.sensor-screen-live .sensor-dot {
+  background: #f59e0b;
+  box-shadow: 0 0 8px #f59e0b;
+  animation: sensorPulse 1.1s ease-in-out infinite;
+}
+
+.sensor-pill.sensor-paused {
+  background: rgba(239, 68, 68, 0.14);
+  border-color: rgba(248, 113, 113, 0.35);
+  color: #fca5a5;
+}
+.sensor-pill.sensor-paused .sensor-dot {
+  background: #ef4444;
+}
+
+.sensor-pill.sensor-auto-stop {
+  margin-left: auto;
+  cursor: pointer;
+  background: rgba(220, 38, 38, 0.28);
+  border-color: rgba(248, 113, 113, 0.8);
+  color: #fee2e2;
+  transition: transform 0.12s ease, background 0.12s ease;
+}
+.sensor-pill.sensor-auto-stop:hover {
+  background: rgba(220, 38, 38, 0.45);
+  transform: scale(1.03);
+}
+.sensor-pill.sensor-auto-stop .sensor-dot {
+  background: #f87171;
+  box-shadow: 0 0 8px #ef4444;
+  animation: sensorPulse 0.9s ease-in-out infinite;
+}
+
+@keyframes sensorPulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.8); }
+}
+
+.icon-btn.icon-estop {
+  color: #fca5a5;
+  border-color: rgba(239, 68, 68, 0.38);
+  background: rgba(239, 68, 68, 0.14);
+}
+.icon-btn.icon-estop:hover,
+.icon-btn.icon-estop.estop-active {
+  background: rgba(220, 38, 38, 0.38);
+  border-color: rgba(248, 113, 113, 0.9);
+  color: #fff;
+}
+
+.chip-btn.chip-danger {
+  background: rgba(220, 38, 38, 0.22);
+  border-color: rgba(248, 113, 113, 0.65);
+  color: #fecaca;
+}
+.chip-btn.chip-danger:hover {
+  background: rgba(220, 38, 38, 0.38);
+  color: #fff;
+}
+
+/* Explicit Consent Modal */
+.consent-card {
+  max-width: 420px;
+}
+.consent-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.consent-shield {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  background: rgba(245, 158, 11, 0.18);
+  border: 1px solid rgba(251, 191, 36, 0.45);
+  color: #fcd34d;
+  flex-shrink: 0;
+}
+.consent-bullets {
+  margin: 0 0 14px 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: #e2e8f0;
+}
+
+body[data-mode="mini"] .sensor-bar {
+  padding: 2px 6px;
+  gap: 3px;
+  justify-content: center;
+}
+body[data-mode="mini"] .sensor-pill {
+  padding: 1px 5px;
+  font-size: 8.5px;
+}
+
+.audit-log-list {
+  margin-top: 8px;
+  max-height: 130px;
+  overflow-y: auto;
+  background: rgba(9, 12, 20, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 8px;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 10.5px;
+}
+.audit-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 3px 5px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.03);
+  color: #cbd5e1;
+}
+.audit-row .audit-outcome-blocked,
+.audit-row .audit-outcome-denied,
+.audit-row .audit-outcome-stopped {
+  color: #fca5a5;
+  font-weight: 700;
+}
+.audit-row .audit-outcome-allowed {
+  color: #6ee7b7;
+  font-weight: 700;
+}

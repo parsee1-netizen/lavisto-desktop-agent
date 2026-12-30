@@ -10,6 +10,11 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"image"
+	"image/color"
+	"image/draw"
+	"image/jpeg"
+	"image/png"
 	"net"
 	"net/http"
 	"net/url"
@@ -17,44 +22,49 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"golang.org/x/image/webp"
 )
 
 // Optional build-time Ed25519 public key (base64 raw 32 bytes) for signed update manifests.
 // Override via: -ldflags="-X main.releaseManifestPubKeyB64=<base64>"
 var releaseManifestPubKeyB64 = ""
 
-func generateSessionToken() string {
+func generateSessionToken() (string, error) {
 	b := make([]byte, 32)
 	if _, err := rand.Read(b); err != nil {
-		// Fallback to SHA-256 of timestamp + process details only if OS CSPRNG fails
-		sum := sha256.Sum256([]byte(fmt.Sprintf("%d-%d", time.Now().UnixNano(), len(b))))
-		return hex.EncodeToString(sum[:])
+		return "", fmt.Errorf("crypto/rand failed to generate session token: %w", err)
 	}
-	return hex.EncodeToString(b)
+	return hex.EncodeToString(b), nil
 }
 
 func constantTimeTokenMatch(expected, provided string) bool {
-	if expected == "" || provided == "" {
+	if len(expected) == 0 || len(provided) == 0 || len(expected) != len(provided) {
 		return false
 	}
 	return subtle.ConstantTimeCompare([]byte(expected), []byte(provided)) == 1
 }
 
-// isAllowedLocalHost strictly permits loopback hostnames to prevent DNS rebinding attacks.
-func isAllowedLocalHost(host string) bool {
+// isAllowedLocalHost strictly verifies the Host header matches the bound 127.0.0.1:<port>
+// (or loopback host:port in unit tests where expectedHost is unset).
+func isAllowedLocalHost(host, expectedHost string) bool {
 	h := strings.TrimSpace(host)
 	if h == "" {
 		return false
 	}
-	if parsedHost, _, err := net.SplitHostPort(h); err == nil {
-		h = parsedHost
+	if expectedHost != "" {
+		return strings.EqualFold(h, expectedHost)
 	}
-	h = strings.ToLower(strings.Trim(h, "[]"))
-	return h == "localhost" || h == "127.0.0.1" || h == "::1"
+	parsedHost, port, err := net.SplitHostPort(h)
+	if err != nil || port == "" {
+		return false
+	}
+	parsedHost = strings.ToLower(strings.Trim(parsedHost, "[]"))
+	return parsedHost == "127.0.0.1" || parsedHost == "localhost"
 }
 
-// isAllowedLocalOrigin rejects cross-origin requests from external websites (CSRF protection).
-func isAllowedLocalOrigin(origin, reqHost string) bool {
+// isAllowedLocalOrigin strictly validates the exact expected Origin (scheme + host + port).
+func isAllowedLocalOrigin(origin, reqHost, expectedOrigin string) bool {
 	o := strings.TrimSpace(origin)
 	if o == "" {
 		return true
@@ -62,21 +72,56 @@ func isAllowedLocalOrigin(origin, reqHost string) bool {
 	if strings.EqualFold(o, "null") {
 		return false
 	}
+	if expectedOrigin != "" {
+		return strings.EqualFold(o, expectedOrigin)
+	}
 	u, err := url.Parse(o)
-	if err != nil {
+	if err != nil || u.Scheme != "http" || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
 		return false
 	}
-	if u.Scheme != "http" && u.Scheme != "https" {
+	if !isAllowedLocalHost(u.Host, "") {
 		return false
 	}
-	if !isAllowedLocalHost(u.Host) {
+	return strings.EqualFold(u.Host, reqHost)
+}
+
+// isAllowedLocalReferer ensures that if a browser sends a Referer header, it comes from the exact expected origin.
+func isAllowedLocalReferer(referer, reqHost, expectedOrigin string) bool {
+	ref := strings.TrimSpace(referer)
+	if ref == "" {
+		return true
+	}
+	u, err := url.Parse(ref)
+	if err != nil || u.Scheme != "http" {
 		return false
 	}
-	// If request Host includes a port, require exact host:port match
-	if strings.Contains(reqHost, ":") && !strings.EqualFold(u.Host, reqHost) {
-		return false
+	refOrigin := u.Scheme + "://" + u.Host
+	return isAllowedLocalOrigin(refOrigin, reqHost, expectedOrigin)
+}
+
+func isAllowedHTTPMethod(path, method string) bool {
+	if strings.HasPrefix(path, "/api/") {
+		switch method {
+		case http.MethodGet, http.MethodPost, http.MethodDelete:
+			return true
+		default:
+			return false
+		}
 	}
-	return true
+	return method == http.MethodGet || method == http.MethodHead
+}
+
+func maxRequestBodyBytes(path string) int64 {
+	switch path {
+	case "/api/analyze-file":
+		return 18 << 20 // ~12 MB binary file base64 + JSON envelope
+	case "/api/image/open-paint":
+		return 12 << 20
+	case "/api/avatar/upload":
+		return MaxAvatarRequestBodyBytes
+	default:
+		return 1 << 20 // 1 MB strict cap on all standard API requests
+	}
 }
 
 // RateLimiter enforces per-bucket fixed/sliding window request quotas to prevent local API abuse.
@@ -171,6 +216,48 @@ func IsSensitiveWindow(appName, windowTitle string) (bool, string) {
 	return false, ""
 }
 
+// MatchNeverWatchApp checks whether appName or windowTitle matches any entry in
+// the user's custom "Never watch this app" exclusion list.
+func MatchNeverWatchApp(appName, windowTitle string, neverWatch []string) (bool, string) {
+	if len(neverWatch) == 0 {
+		return false, ""
+	}
+	appLow := strings.ToLower(strings.TrimSpace(appName))
+	appStem := strings.TrimSuffix(appLow, ".exe")
+	titleLow := strings.ToLower(strings.TrimSpace(windowTitle))
+	if appLow == "" && titleLow == "" {
+		return false, ""
+	}
+	for _, raw := range neverWatch {
+		entry := strings.TrimSpace(raw)
+		if entry == "" {
+			continue
+		}
+		needle := strings.ToLower(entry)
+		needleStem := strings.TrimSuffix(needle, ".exe")
+		if needleStem == "" {
+			continue
+		}
+		if (appLow != "" && (strings.Contains(appLow, needle) || strings.Contains(appStem, needleStem))) ||
+			(titleLow != "" && (strings.Contains(titleLow, needle) || strings.Contains(titleLow, needleStem))) {
+			return true, entry
+		}
+	}
+	return false, ""
+}
+
+// IsSensitiveWindowWithCustom checks both the user's explicit "Never watch this app"
+// list (always enforced) and the built-in password-manager/banking detector (when maskBuiltins is true).
+func IsSensitiveWindowWithCustom(appName, windowTitle string, neverWatch []string, maskBuiltins bool) (bool, string) {
+	if blocked, label := MatchNeverWatchApp(appName, windowTitle, neverWatch); blocked {
+		return true, label + " (Never Watch)"
+	}
+	if maskBuiltins {
+		return IsSensitiveWindow(appName, windowTitle)
+	}
+	return false, ""
+}
+
 // =========================================================================
 // P1: File Upload & Local File Access Hardening
 // =========================================================================
@@ -179,18 +266,42 @@ var blockedExtensions = map[string]bool{
 	".ps1": true, ".psm1": true, ".vbs": true, ".vbe": true, ".scr": true,
 	".msi": true, ".msp": true, ".com": true, ".cpl": true, ".jar": true,
 	".pif": true, ".reg": true, ".lnk": true, ".hta": true, ".wsf": true,
-	".sh": true, ".so": true, ".dylib": true,
-	// Private keys, credentials & password vaults
+	".wsh": true, ".jse": true, ".sh": true, ".so": true, ".dylib": true,
+	".rdp": true, ".url": true, ".scf": true, ".iso": true, ".chm": true, ".inf": true,
+	// Private keys, credentials, databases & password vaults
 	".pem": true, ".key": true, ".pfx": true, ".p12": true, ".jks": true,
 	".kdbx": true, ".kdb": true, ".ppk": true, ".ovpn": true, ".env": true,
+	".gpg": true, ".keystore": true, ".wallet": true, ".sqlite": true, ".sqlite3": true, ".db": true,
 }
 
 var blockedBasenames = map[string]bool{
-	".env": true, ".env.local": true, ".env.production": true,
-	"id_rsa": true, "id_ed25519": true, "id_ecdsa": true,
-	".netrc": true, ".npmrc": true, ".pypirc": true,
-	"credentials.json": true, "secrets.json": true, "config.json": true,
+	".env": true, ".env.local": true, ".env.production": true, ".env.development": true,
+	"id_rsa": true, "id_ed25519": true, "id_ecdsa": true, "id_dsa": true,
+	"known_hosts": true, "authorized_keys": true,
+	".netrc": true, ".npmrc": true, ".pypirc": true, ".git-credentials": true,
+	"credentials": true, "credentials.json": true, "secrets.json": true, "config.json": true,
+	"audit.json": true, "passwords.csv": true, "passwords.txt": true, "wallet.dat": true,
+	"ntuser.dat": true, "sam": true, "system": true, "security": true,
 	".master.key": true,
+}
+
+var blockedFolderSegments = map[string]bool{
+	".ssh": true, ".aws": true, ".gnupg": true, ".gpg": true, ".kube": true,
+	".azure": true, ".gcp": true, ".config": true, ".git": true,
+	"appdata": true, "application data": true, "programdata": true,
+	"system32": true, "syswow64": true,
+	"passwords": true, "password vault": true, "vault": true,
+	"credentials": true, "keychain": true, "private keys": true,
+	"secrets": true, "wallet": true, "wallets": true,
+	"1password": true, "bitwarden": true, "keepass": true, "metamask": true,
+}
+
+var windowsReservedDeviceNames = map[string]bool{
+	"con": true, "prn": true, "aux": true, "nul": true,
+	"com1": true, "com2": true, "com3": true, "com4": true, "com5": true,
+	"com6": true, "com7": true, "com8": true, "com9": true,
+	"lpt1": true, "lpt2": true, "lpt3": true, "lpt4": true, "lpt5": true,
+	"lpt6": true, "lpt7": true, "lpt8": true, "lpt9": true,
 }
 
 var allowedReadableExtensions = map[string]bool{
@@ -203,12 +314,61 @@ var allowedReadableExtensions = map[string]bool{
 	".jpg": true, ".jpeg": true, ".png": true, ".webp": true, ".gif": true, ".svg": true,
 }
 
-func IsBlockedFilename(path string) bool {
-	base := strings.ToLower(strings.TrimSpace(filepath.Base(path)))
-	if base == "" || base == "." || base == ".." {
+func HasSensitivePathSegment(path string) bool {
+	norm := strings.ReplaceAll(strings.TrimSpace(path), "\\", "/")
+	for _, seg := range strings.Split(norm, "/") {
+		s := strings.ToLower(strings.TrimSpace(seg))
+		if s == "" || s == "." {
+			continue
+		}
+		if blockedFolderSegments[s] {
+			return true
+		}
+		// Reject any hidden dot-folder or dot-file segment (e.g. .ssh, .aws, .env)
+		if strings.HasPrefix(s, ".") && s != ".." {
+			return true
+		}
+	}
+	return false
+}
+
+func HasUnsafeWindowsPathSyntax(path string) bool {
+	trimmed := strings.TrimSpace(path)
+	if trimmed == "" || strings.ContainsRune(trimmed, 0) {
 		return true
 	}
-	if strings.ContainsRune(path, 0) {
+	// Block UNC paths (\\server\share or //server/share)
+	if strings.HasPrefix(trimmed, `\\`) || strings.HasPrefix(trimmed, `//`) {
+		return true
+	}
+	// Block Windows Alternate Data Streams (colon anywhere after drive prefix "C:")
+	colonIdx := strings.IndexByte(trimmed, ':')
+	if colonIdx != -1 {
+		if colonIdx != 1 || strings.IndexByte(trimmed[2:], ':') != -1 {
+			return true
+		}
+	}
+	// Block reserved Windows device names (CON, PRN, AUX, NUL, COM1..9, LPT1..9)
+	norm := strings.ReplaceAll(trimmed, "\\", "/")
+	for _, seg := range strings.Split(norm, "/") {
+		s := strings.ToLower(strings.TrimSpace(seg))
+		if s == "" {
+			continue
+		}
+		stem := strings.TrimSuffix(s, filepath.Ext(s))
+		if windowsReservedDeviceNames[s] || windowsReservedDeviceNames[stem] {
+			return true
+		}
+	}
+	return false
+}
+
+func IsBlockedFilename(path string) bool {
+	if HasUnsafeWindowsPathSyntax(path) || HasSensitivePathSegment(path) {
+		return true
+	}
+	base := strings.ToLower(strings.TrimSpace(filepath.Base(path)))
+	if base == "" || base == "." || base == ".." {
 		return true
 	}
 	if blockedBasenames[base] {
@@ -230,6 +390,257 @@ func IsAllowedReadableFile(path string) bool {
 	}
 	ext := strings.ToLower(filepath.Ext(path))
 	return allowedReadableExtensions[ext]
+}
+
+// =========================================================================
+// TASK 5: Launch Target Validation, Command-Injection Guards & Automation Policy
+// =========================================================================
+
+var blockedLaunchExecutables = map[string]bool{
+	"cmd": true, "powershell": true, "pwsh": true, "wscript": true, "cscript": true,
+	"mshta": true, "rundll32": true, "regsvr32": true, "certutil": true, "bitsadmin": true,
+	"msiexec": true, "reg": true, "regedit": true, "schtasks": true, "sc": true,
+	"net": true, "net1": true, "netsh": true, "wmic": true, "taskkill": true,
+	"shutdown": true, "format": true, "diskpart": true, "bcdedit": true, "vssadmin": true,
+	"wbadmin": true, "cipher": true, "icacls": true, "takeown": true, "cacls": true,
+	"bash": true, "sh": true, "zsh": true, "wsl": true, "wslg": true,
+	"conhost": true, "wt": true, "windowsterminal": true,
+	"python": true, "python3": true, "py": true, "node": true, "npm": true, "npx": true,
+	"perl": true, "ruby": true, "php": true, "java": true, "javaw": true,
+	"curl": true, "wget": true, "ftp": true, "tftp": true,
+	"ssh": true, "scp": true, "sftp": true, "telnet": true, "nc": true, "ncat": true,
+	"mmc": true, "secpol": true, "gpedit": true, "lusrmgr": true, "services": true,
+	"eventvwr": true, "compmgmt": true, "control": true, "psexec": true, "taskmgr": true,
+}
+
+var builtinSafeLaunchApps = map[string]string{
+	"notepad": "notepad.exe", "notepad.exe": "notepad.exe",
+	"calc": "calc.exe", "calc.exe": "calc.exe",
+	"explorer": "explorer.exe", "explorer.exe": "explorer.exe",
+	"mspaint": "mspaint.exe", "mspaint.exe": "mspaint.exe",
+	"chrome": "chrome", "msedge": "msedge", "edge": "msedge",
+	"code": "code", "vscode": "code",
+	"spotify": "spotify",
+	"winword": "winword", "word": "winword",
+	"excel": "excel", "powerpnt": "powerpnt", "powerpoint": "powerpnt",
+	"discord": "discord",
+}
+
+var allowedSettingsURIs = map[string]bool{
+	"ms-settings:":                          true,
+	"ms-settings:network-wifi":              true,
+	"ms-settings:bluetooth":                 true,
+	"ms-settings:display":                   true,
+	"ms-settings:sound":                     true,
+	"ms-settings:windowsupdate":             true,
+	"ms-settings:personalization-textinput": true,
+	"ms-screenclip:":                        true,
+}
+
+func ContainsShellMetachars(s string) bool {
+	if strings.ContainsAny(s, "&|;><`$%!\r\n\t\"'(){}") || strings.ContainsRune(s, 0) {
+		return true
+	}
+	return false
+}
+
+func isValidSingleAppToken(s string) bool {
+	if s == "" || len(s) > 64 {
+		return false
+	}
+	if ContainsShellMetachars(s) || strings.ContainsAny(s, " /\\:") {
+		return false
+	}
+	for _, r := range s {
+		ok := (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '.' || r == '_' || r == '-'
+		if !ok {
+			return false
+		}
+	}
+	stem := strings.TrimSuffix(strings.ToLower(s), ".exe")
+	if blockedLaunchExecutables[strings.ToLower(s)] || blockedLaunchExecutables[stem] {
+		return false
+	}
+	return true
+}
+
+// ValidateLaunchTarget strictly validates an application, HTTPS URL, allowlisted
+// Windows Settings URI, or safe user file path before launch. It protects against
+// command injection, shell/interpreter execution, UNC paths, and unsafe URIs.
+func ValidateLaunchTarget(target string, extraApproved []string) (resolved string, kind string, requiresConfirmation bool, err error) {
+	t := strings.TrimSpace(target)
+	if t == "" {
+		return "", "", false, errors.New("empty launch target")
+	}
+	if len(t) > 512 {
+		return "", "", false, errors.New("launch target too long")
+	}
+	if strings.ContainsRune(t, 0) || strings.ContainsAny(t, "\r\n") {
+		return "", "", false, errors.New("control characters are not allowed in launch targets")
+	}
+
+	lower := strings.ToLower(t)
+
+	// 1. Safe user folder shortcuts
+	switch lower {
+	case "documents", "downloads", "desktop", "notes_folder", "art_folder":
+		return lower, "folder", false, nil
+	case "settings":
+		return "ms-settings:", "settings_uri", false, nil
+	}
+
+	// 2. Allowlisted Windows settings/snip URIs only
+	if strings.HasPrefix(lower, "ms-settings:") || strings.HasPrefix(lower, "ms-screenclip:") {
+		if !allowedSettingsURIs[lower] || ContainsShellMetachars(t) {
+			return "", "", false, errors.New("Windows URI is not in the approved allowlist")
+		}
+		return lower, "settings_uri", false, nil
+	}
+
+	// 3. HTTPS URLs only (strictly reject file://, javascript:, vbscript:, http://, shell:, ms-msdt:, etc.)
+	if strings.Contains(t, "://") || strings.HasPrefix(lower, "javascript:") || strings.HasPrefix(lower, "vbscript:") || strings.HasPrefix(lower, "data:") || strings.HasPrefix(lower, "file:") || strings.HasPrefix(lower, "shell:") || strings.HasPrefix(lower, "search-ms:") || strings.HasPrefix(lower, "ms-msdt:") {
+		if strings.ContainsAny(t, " \t\r\n\"'<>`") {
+			return "", "", false, errors.New("invalid characters in launch URL")
+		}
+		u, parseErr := url.Parse(t)
+		if parseErr != nil || !strings.EqualFold(u.Scheme, "https") || u.Host == "" || u.User != nil {
+			return "", "", false, errors.New("only valid HTTPS URLs without embedded credentials are permitted")
+		}
+		return u.String(), "url", false, nil
+	}
+
+	// 4. Builtin safe desktop app allowlist
+	if mapped, ok := builtinSafeLaunchApps[lower]; ok {
+		return mapped, "app", false, nil
+	}
+
+	// 5. Reject explicitly blocked shells, scripting engines & admin utilities even if listed in custom apps
+	stem := strings.TrimSuffix(lower, ".exe")
+	if blockedLaunchExecutables[lower] || blockedLaunchExecutables[stem] {
+		return "", "", false, errors.New("launching shells, script interpreters, or administrative tools is blocked for security")
+	}
+
+	// 6. User-approved custom apps (strict single-token validation + requires explicit confirmation)
+	for _, rawApp := range extraApproved {
+		app := strings.ToLower(strings.TrimSpace(rawApp))
+		if app != "" && lower == app {
+			if !isValidSingleAppToken(app) {
+				return "", "", false, errors.New("custom app name contains unsafe characters or is a blocked executable")
+			}
+			return app, "custom_app", true, nil
+		}
+	}
+
+	// 7. Safe local user files/folders inside Documents, Downloads, Desktop, or Pictures/Lavisto Art
+	if !ContainsShellMetachars(t) && IsSafeUserFilePath(t) {
+		return filepath.Clean(t), "file", false, nil
+	}
+
+	return "", "", false, errors.New("target not in approved apps list (shells, arguments, and unsafe paths are blocked)")
+}
+
+// ValidateOpenInPaintPath validates that filePath is a safe image inside allowed
+// user folders and contains no ShellExecuteW argument-injection characters.
+func ValidateOpenInPaintPath(filePath string) (string, error) {
+	p := strings.TrimSpace(filePath)
+	if p == "" || ContainsShellMetachars(p) || HasUnsafeWindowsPathSyntax(p) {
+		return "", errors.New("unsafe file path for Paint launch")
+	}
+	if !IsSafeUserFilePath(p) {
+		return "", errors.New("file path outside allowed user folders")
+	}
+	ext := strings.ToLower(filepath.Ext(p))
+	switch ext {
+	case ".png", ".jpg", ".jpeg", ".bmp", ".webp":
+		return filepath.Clean(p), nil
+	default:
+		return "", errors.New("only safe image files (.png, .jpg, .jpeg, .bmp, .webp) can be opened in Paint")
+	}
+}
+
+func ValidateSystemControlAction(action string) (normalized string, requiresConfirmation bool, err error) {
+	a := strings.ToLower(strings.TrimSpace(action))
+	switch a {
+	case "lock_screen", "open_windows_update":
+		return a, true, nil
+	case "dark_mode", "light_mode", "show_desktop", "minimize_all",
+		"snap_left", "snap_right", "quick_settings", "notifications",
+		"snip_screenshot", "open_wifi", "open_bluetooth", "open_display",
+		"open_sound", "open_copilot_key_settings":
+		return a, false, nil
+	default:
+		return "", false, errors.New("unsupported Windows system action")
+	}
+}
+
+func ValidateMediaControlAction(action string) (string, error) {
+	a := strings.ToLower(strings.TrimSpace(action))
+	switch a {
+	case "play_pause", "next", "prev", "volume_up", "volume_down", "mute":
+		return a, nil
+	default:
+		return "", errors.New("unsupported media action")
+	}
+}
+
+// IsDangerousShortcut rejects OS-level destructive or command-execution shortcuts during workflow replay.
+func IsDangerousShortcut(shortcut string) bool {
+	parts := strings.Split(strings.ToLower(strings.TrimSpace(shortcut)), "+")
+	if len(parts) == 0 {
+		return false
+	}
+	hasCtrl, hasAlt, hasShift, hasWin := false, false, false, false
+	key := ""
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		switch p {
+		case "ctrl", "control":
+			hasCtrl = true
+		case "alt":
+			hasAlt = true
+		case "shift":
+			hasShift = true
+		case "win", "meta", "super":
+			hasWin = true
+		default:
+			key = p
+		}
+	}
+	if hasWin && (key == "r" || key == "x" || key == "l") {
+		return true
+	}
+	if hasAlt && (key == "f4" || key == "space") {
+		return true
+	}
+	if hasCtrl && hasAlt && (key == "del" || key == "delete") {
+		return true
+	}
+	if hasCtrl && hasShift && (key == "esc" || key == "escape") {
+		return true
+	}
+	if hasShift && (key == "del" || key == "delete") {
+		return true
+	}
+	return false
+}
+
+// IsBlockedAutomationApp prevents automated clicks, typing, or workflow replays
+// against sensitive windows (password managers, banking) or admin shells.
+func IsBlockedAutomationApp(appName, windowTitle string) (bool, string) {
+	return IsBlockedAutomationAppWithCustom(appName, windowTitle, nil)
+}
+
+// IsBlockedAutomationAppWithCustom blocks automation, screenshots, and Follow-Me Learning
+// against user-configured "Never watch this app" entries, sensitive windows, and admin shells.
+func IsBlockedAutomationAppWithCustom(appName, windowTitle string, neverWatch []string) (bool, string) {
+	if sensitive, label := IsSensitiveWindowWithCustom(appName, windowTitle, neverWatch, true); sensitive {
+		return true, label
+	}
+	appLow := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(appName), ".exe"))
+	if blockedLaunchExecutables[appLow] {
+		return true, appLow
+	}
+	return false, ""
 }
 
 func SanitizeFilename(name string) string {
@@ -316,45 +727,152 @@ func ValidateUploadedPayload(filename, mimeType string, decodedBinary []byte, te
 	return nil
 }
 
-// ValidateAvatarBytes verifies uploaded custom companion avatar is a genuine JPEG/PNG/WebP under 8 MB.
-func ValidateAvatarBytes(raw []byte) error {
+const (
+	// MaxAvatarUploadBytes is the strict maximum decoded avatar image size (5 MB).
+	MaxAvatarUploadBytes = 5 << 20
+	// MaxAvatarRequestBodyBytes bounds HTTP upload bodies for a 5 MB Base64 image + JSON envelope.
+	MaxAvatarRequestBodyBytes = (MaxAvatarUploadBytes*4)/3 + (128 << 10)
+	// MaxAvatarDimension caps image width and height before full decompression.
+	MaxAvatarDimension = 4096
+	// MaxAvatarPixels caps total decoded pixel count (4096x4096 = 16 MP) to block decompression bombs.
+	MaxAvatarPixels = 16_777_216
+)
+
+var ErrAvatarTooLarge = errors.New("avatar image exceeds 5 MB limit")
+
+// SanitizeAvatarImage strictly validates raw image bytes by actual contents
+// (accepting only genuine JPEG, PNG, or WebP images up to 5 MB), guards against
+// oversized decompression bombs using DecodeConfig before pixel allocation,
+// fully decodes the image, and safely re-encodes it as a clean JPEG (stripping
+// EXIF metadata, comments, and trailing polyglot payloads).
+func SanitizeAvatarImage(raw []byte) ([]byte, error) {
 	if len(raw) == 0 {
-		return errors.New("empty avatar image")
+		return nil, errors.New("empty avatar image")
 	}
-	if len(raw) > 8<<20 {
-		return errors.New("avatar image exceeds 8 MB limit")
+	if len(raw) > MaxAvatarUploadBytes {
+		return nil, ErrAvatarTooLarge
 	}
 	if isExecutableBinaryHeader(raw) {
-		return errors.New("invalid image file")
+		return nil, errors.New("invalid image file")
 	}
+
 	isJPEG := len(raw) >= 3 && raw[0] == 0xFF && raw[1] == 0xD8 && raw[2] == 0xFF
 	isPNG := len(raw) >= 8 && bytes.Equal(raw[:8], []byte{0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A})
 	isWebP := len(raw) >= 12 && bytes.Equal(raw[:4], []byte("RIFF")) && bytes.Equal(raw[8:12], []byte("WEBP"))
-	if !isJPEG && !isPNG && !isWebP {
-		return errors.New("avatar must be a valid JPEG, PNG, or WebP image")
+
+	var (
+		cfg image.Config
+		err error
+	)
+	switch {
+	case isJPEG:
+		cfg, err = jpeg.DecodeConfig(bytes.NewReader(raw))
+	case isPNG:
+		cfg, err = png.DecodeConfig(bytes.NewReader(raw))
+	case isWebP:
+		cfg, err = webp.DecodeConfig(bytes.NewReader(raw))
+	default:
+		return nil, errors.New("avatar must be a valid JPEG, PNG, or WebP image")
 	}
-	return nil
+	if err != nil {
+		return nil, fmt.Errorf("malformed or unsupported image header: %w", err)
+	}
+	if cfg.Width <= 0 || cfg.Height <= 0 {
+		return nil, errors.New("invalid image dimensions")
+	}
+	if cfg.Width > MaxAvatarDimension || cfg.Height > MaxAvatarDimension {
+		return nil, fmt.Errorf("image dimensions %dx%d exceed %dx%d limit", cfg.Width, cfg.Height, MaxAvatarDimension, MaxAvatarDimension)
+	}
+	if int64(cfg.Width)*int64(cfg.Height) > MaxAvatarPixels {
+		return nil, errors.New("image pixel count exceeds safe decompression limit")
+	}
+
+	var img image.Image
+	switch {
+	case isJPEG:
+		img, err = jpeg.Decode(bytes.NewReader(raw))
+	case isPNG:
+		img, err = png.Decode(bytes.NewReader(raw))
+	case isWebP:
+		img, err = webp.Decode(bytes.NewReader(raw))
+	}
+	if err != nil {
+		return nil, fmt.Errorf("malformed or corrupted image data: %w", err)
+	}
+
+	bounds := img.Bounds()
+	w, h := bounds.Dx(), bounds.Dy()
+	if w <= 0 || h <= 0 || w > MaxAvatarDimension || h > MaxAvatarDimension || int64(w)*int64(h) > MaxAvatarPixels {
+		return nil, errors.New("decoded image dimensions exceed safe decompression limit")
+	}
+
+	// Composite onto a fresh opaque RGBA surface (cleanly flattening PNG/WebP
+	// alpha over Lavisto's dark avatar backdrop) and re-encode as fresh JPEG.
+	dst := image.NewRGBA(image.Rect(0, 0, w, h))
+	draw.Draw(dst, dst.Bounds(), &image.Uniform{C: color.RGBA{R: 18, G: 22, B: 32, A: 255}}, image.Point{}, draw.Src)
+	draw.Draw(dst, dst.Bounds(), img, bounds.Min, draw.Over)
+
+	var out bytes.Buffer
+	if err := jpeg.Encode(&out, dst, &jpeg.Options{Quality: 88}); err != nil {
+		return nil, fmt.Errorf("failed to re-encode avatar image: %w", err)
+	}
+	reencoded := out.Bytes()
+	if len(reencoded) == 0 || len(reencoded) > MaxAvatarUploadBytes {
+		return nil, ErrAvatarTooLarge
+	}
+	return reencoded, nil
+}
+
+// ValidateAvatarBytes verifies uploaded image bytes are a genuine, decodable JPEG/PNG/WebP
+// image within the 5 MB size cap and safe decompression bounds.
+func ValidateAvatarBytes(raw []byte) error {
+	_, err := SanitizeAvatarImage(raw)
+	return err
 }
 
 // =========================================================================
-// P1: Secure Updates (HTTPS Pinning, SHA-256 Digest & Ed25519 Verification)
+// P1 / Stage 7: Secure Updates (Repo-Pinned HTTPS, Redirect Guard, SHA-256 & Fail-Closed Ed25519)
 // =========================================================================
+
+// IsAllowedUpdateURL strictly pins initial update manifest/installer URLs to
+// the official Lavisto GitHub repository over HTTPS (rejecting arbitrary GitHub
+// repos, CDN hosts like objects.githubusercontent.com as direct targets, and path traversal).
 func IsAllowedUpdateURL(rawURL string) bool {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
-	if err != nil || u.Scheme != "https" {
+	if err != nil || u.Scheme != "https" || u.User != nil {
+		return false
+	}
+	cleanPath := u.EscapedPath()
+	if strings.Contains(cleanPath, "..") || strings.Contains(u.Path, "..") {
 		return false
 	}
 	host := strings.ToLower(u.Hostname())
 	switch host {
-	case "github.com":
+	case "github.com", "raw.githubusercontent.com":
 		return strings.HasPrefix(u.Path, "/"+githubRepo+"/")
-	case "raw.githubusercontent.com":
-		return strings.HasPrefix(u.Path, "/"+githubRepo+"/")
-	case "objects.githubusercontent.com", "release-assets.githubusercontent.com":
-		return true
 	default:
 		return false
 	}
+}
+
+// IsAllowedUpdateRedirectURL allows GitHub release asset CDN redirects ONLY when
+// the initial request originated from a strictly pinned IsAllowedUpdateURL.
+func IsAllowedUpdateRedirectURL(rawURL string, via []*http.Request) bool {
+	if len(via) == 0 || len(via) > 5 {
+		return false
+	}
+	if !IsAllowedUpdateURL(via[0].URL.String()) {
+		return false
+	}
+	if IsAllowedUpdateURL(rawURL) {
+		return true
+	}
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || u.Scheme != "https" || u.User != nil {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	return host == "objects.githubusercontent.com" || host == "release-assets.githubusercontent.com"
 }
 
 func VerifySHA256Bytes(data []byte, expectedHex string) error {
@@ -370,10 +888,11 @@ func VerifySHA256Bytes(data []byte, expectedHex string) error {
 	return nil
 }
 
-// VerifyUpdateManifestSignature verifies an optional Ed25519 signature over "version|downloadUrl|sha256".
+// VerifyUpdateManifestSignature strictly verifies an Ed25519 signature over
+// "version|downloadUrl|sha256" and FAILS CLOSED when no public key is embedded.
 func VerifyUpdateManifestSignature(version, downloadURL, sha256Hex, sigB64, pubKeyB64 string) error {
 	if strings.TrimSpace(pubKeyB64) == "" {
-		return nil // Unsigned dev mode when no release public key is embedded
+		return errors.New("release manifest Ed25519 public key is not configured in this build")
 	}
 	if strings.TrimSpace(sigB64) == "" {
 		return errors.New("update manifest is missing required Ed25519 signature")
@@ -401,36 +920,51 @@ func applySecurityHeaders(w http.ResponseWriter) {
 }
 
 // secureMiddleware protects the local HTTP API from unauthorized local callers,
-// browser CSRF attacks, and DNS rebinding.
+// browser CSRF attacks, DNS rebinding, unsafe HTTP methods, and oversized bodies.
 func (s *Server) secureMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		applySecurityHeaders(w)
 
-		// 1. Block DNS rebinding (Host header must be localhost / 127.0.0.1 / ::1)
-		if !isAllowedLocalHost(r.Host) {
+		path := r.URL.Path
+
+		// 1. Reject unexpected Host headers (blocks DNS rebinding & wrong port/host)
+		if !isAllowedLocalHost(r.Host, s.expectedHost) {
 			writeJSON(w, http.StatusForbidden, map[string]string{
 				"error": "forbidden host (local loopback access only)",
 			})
 			return
 		}
 
-		// 2. Block cross-origin browser CSRF requests
-		if !isAllowedLocalOrigin(r.Header.Get("Origin"), r.Host) {
+		// 2. Reject unsafe HTTP methods (no OPTIONS/CORS preflight, PUT, PATCH, TRACE, CONNECT)
+		if !isAllowedHTTPMethod(path, r.Method) {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{
+				"error": "HTTP method not allowed",
+			})
+			return
+		}
+
+		// 3. Validate exact expected Origin, Referer, and Sec-Fetch-Site (zero permissive CORS)
+		if !isAllowedLocalOrigin(r.Header.Get("Origin"), r.Host, s.expectedOrigin) {
 			writeJSON(w, http.StatusForbidden, map[string]string{
 				"error": "cross-origin request blocked by Lavisto local security policy",
 			})
 			return
 		}
-		if sfs := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))); sfs == "cross-site" {
+		if !isAllowedLocalReferer(r.Header.Get("Referer"), r.Host, s.expectedOrigin) {
+			writeJSON(w, http.StatusForbidden, map[string]string{
+				"error": "untrusted referer blocked by Lavisto local security policy",
+			})
+			return
+		}
+		if sfs := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))); sfs != "" && sfs != "same-origin" && sfs != "none" {
 			writeJSON(w, http.StatusForbidden, map[string]string{
 				"error": "cross-site browser request blocked",
 			})
 			return
 		}
 
-		// 3. Enforce per-launch session token on all /api/* routes except minimal /api/health
-		path := r.URL.Path
-		if strings.HasPrefix(path, "/api/") && path != "/api/health" {
+		// 4. Enforce per-launch session token on EVERY /api/ route using constant-time comparison
+		if strings.HasPrefix(path, "/api/") {
 			tok := strings.TrimSpace(r.Header.Get("X-Lavisto-Token"))
 			if !constantTimeTokenMatch(s.sessionToken, tok) {
 				writeJSON(w, http.StatusUnauthorized, map[string]string{
@@ -439,9 +973,21 @@ func (s *Server) secureMiddleware(next http.Handler) http.Handler {
 				return
 			}
 
-			// 4. Rate-limit expensive AI and desktop-control endpoints
+			// 5. Enforce per-route request body size limit (both Content-Length pre-check and streaming MaxBytesReader)
+			maxBody := maxRequestBodyBytes(path)
+			if r.ContentLength > maxBody {
+				writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{
+					"error": "request body too large",
+				})
+				return
+			}
+			if r.Body != nil {
+				r.Body = http.MaxBytesReader(w, r.Body, maxBody)
+			}
+
+			// 6. Rate-limit expensive AI and desktop-control endpoints
 			switch path {
-			case "/api/live/session", "/api/live/test-key":
+			case "/api/live/session", "/api/live/renew", "/api/live/test-key":
 				if !s.limiter.Allow("live_auth", 20, time.Minute) {
 					writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "rate limit exceeded for live session creation"})
 					return
@@ -462,4 +1008,3 @@ func (s *Server) secureMiddleware(next http.Handler) http.Handler {
 		next.ServeHTTP(w, r)
 	})
 }
-

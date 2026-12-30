@@ -1,7 +1,7 @@
 {
-  "version": "2.7.0",
+  "version": "2.8.0",
   "downloadUrl": "https://github.com/parsee1-netizen/lavisto-desktop-agent/raw/main/Lavisto-Agent-Setup.msi",
-  "sha256": "938fc59228ed69b78aefbb1943949acbba305347b030d4fcc8db13e809da6d0d",
-  "exeSha256": "1828bc56f1794d8ee337bce890ae81211e89379019d40a3718c5dabdad144541",
-  "notes": "Production Security & Reliability Release: per-session X-Lavisto-Token local API auth + CSRF/Host hardening, zero plaintext API-key fallback (DPAPI/AES-256-GCM), Privacy Kill-Switch (Ctrl+Shift+P) with hardware webcam LED-off & password-manager auto-masking, symlink/magic-byte file validation, SHA-256 verified updates + Authenticode signing CI, resilient Gemini retries & circuit breaker, usage tracking + subscription licensing, automated Go race test suite, and P3 production/investor docs."
+  "sha256": "ec09aadb970ca5374beae2413c0a0801bef3dd0a1aa5f7dd486e661e6f2352be",
+  "exeSha256": "0fd652500a53fe5fd45ca4a0fd436127e877e434091b4586d58f812d1dd5b221",
+  "notes": "v2.8.0 Full Production Upgrade (Stages 1-7): hardened loopback API & Windows DPAPI vault, explicit privacy consent + Ctrl+Shift+X Emergency Stop, half-open circuit breaker & conversation continuity, multi-monitor snap & tray lifecycle, 44 KiB WebRTC vision dedup + 20+ multilingual voice, privacy-filtered Follow-Me workflow learning, enforced commercial quotas & /api/account licensing, mandatory SHA-256 verified updates, and Go 1.26.12 (0 CVEs)."
 }

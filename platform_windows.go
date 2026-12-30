@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"image"
 	"image/color"
 	"image/jpeg"
@@ -62,21 +63,30 @@ const (
 	hwndNoTopMost = ^uintptr(1) // -2
 	hwndBroadcast = 0xFFFF
 
-	wmDestroy       = 0x0002
-	wmMove          = 0x0003
-	wmSize          = 0x0005
-	wmActivate      = 0x0006
-	wmClose         = 0x0010
-	wmSettingChange = 0x001A
-	wmGetMinMax     = 0x0024
-	wmSetIcon       = 0x0080
-	wmNCLButtonDown = 0x00A1
-	wmCommand       = 0x0111
-	wmMoving        = 0x0216
-	wmHotKey        = 0x0312
-	wmApp           = 0x8000
-	wmTrayCallback  = wmApp + 1
-	wmAppDispatch   = wmApp + 10
+	wmDestroy         = 0x0002
+	wmMove            = 0x0003
+	wmSize            = 0x0005
+	wmActivate        = 0x0006
+	wmClose           = 0x0010
+	wmQueryEndSession = 0x0011
+	wmEndSession      = 0x0016
+	wmSettingChange   = 0x001A
+	wmGetMinMax       = 0x0024
+	wmDisplayChange   = 0x007E
+	wmSetIcon         = 0x0080
+	wmNCLButtonDown   = 0x00A1
+	wmCommand         = 0x0111
+	wmMoving          = 0x0216
+	wmPowerBroadcast  = 0x0218
+	wmExitSizeMove    = 0x0232
+	wmDpiChanged      = 0x02E0
+	wmHotKey          = 0x0312
+	wmApp             = 0x8000
+	wmTrayCallback    = wmApp + 1
+	wmAppDispatch     = wmApp + 10
+
+	pbtApmResumeSuspend   = 0x0007
+	pbtApmResumeAutomatic = 0x0012
 
 	htCaption = 2
 
@@ -101,21 +111,22 @@ const (
 	tpmRightButton = 0x0002
 	tpmBottomAlign = 0x0020
 
-	modControl      = 0x0002
-	modShift        = 0x0004
-	modWin          = 0x0008
-	modNoRepeat     = 0x4000
-	vkSpace         = 0x20
-	vkLeft          = 0x25
-	vkRight         = 0x27
-	vkLWin          = 0x5B
-	vkF23           = 0x86 // Physical Windows Copilot key sends Win+Shift+F23
-	hotkeyToggle    = 1
-	hotkeyMic       = 2
-	hotkeyCopilotC  = 3 // Win+C
-	hotkeyCopilotHw = 4 // Win+Shift+F23 (Copilot hardware key)
-	hotkeySnip      = 5 // Ctrl+Shift+S (Snip-to-Ask Region Capture)
-	hotkeyPrivacy   = 6 // Ctrl+Shift+P (Instant Privacy Kill-Switch)
+	modControl          = 0x0002
+	modShift            = 0x0004
+	modWin              = 0x0008
+	modNoRepeat         = 0x4000
+	vkSpace             = 0x20
+	vkLeft              = 0x25
+	vkRight             = 0x27
+	vkLWin              = 0x5B
+	vkF23               = 0x86 // Physical Windows Copilot key sends Win+Shift+F23
+	hotkeyToggle        = 1
+	hotkeyMic           = 2
+	hotkeyCopilotC      = 3 // Win+C
+	hotkeyCopilotHw     = 4 // Win+Shift+F23 (Copilot hardware key)
+	hotkeySnip          = 5 // Ctrl+Shift+S (Snip-to-Ask Region Capture)
+	hotkeyPrivacy       = 6 // Ctrl+Shift+P (Instant Privacy Kill-Switch)
+	hotkeyEmergencyStop = 7 // Ctrl+Shift+X (Global Emergency Stop for Automation)
 
 	vkVolumeMute     = 0xAD
 	vkVolumeDown     = 0xAE
@@ -134,14 +145,17 @@ const (
 	cfUnicodeText  = 13
 	gmemMoveable   = 0x0002
 
-	idTrayToggle    = 1001
-	idTrayFloating  = 1002
-	idTrayMini      = 1003
-	idTrayDocked    = 1004
-	idTrayStudio    = 1005
-	idTrayTopMost   = 1006
-	idTrayFrameless = 1007
-	idTrayQuit      = 1008
+	idTrayToggle        = 1001
+	idTrayFloating      = 1002
+	idTrayMini          = 1003
+	idTrayDocked        = 1004
+	idTrayStudio        = 1005
+	idTrayTopMost       = 1006
+	idTrayFrameless     = 1007
+	idTrayQuit          = 1008
+	idTraySnapReset     = 1009
+	idTrayPrivacy       = 1010
+	idTrayEmergencyStop = 1011
 )
 
 var (
@@ -153,6 +167,7 @@ var (
 	modOle32    = windows.NewLazySystemDLL("ole32.dll")
 
 	procRegisterClassExW           = modUser32.NewProc("RegisterClassExW")
+	procRegisterWindowMessageW     = modUser32.NewProc("RegisterWindowMessageW")
 	procCreateWindowExW            = modUser32.NewProc("CreateWindowExW")
 	procDefWindowProcW             = modUser32.NewProc("DefWindowProcW")
 	procDestroyWindow              = modUser32.NewProc("DestroyWindow")
@@ -344,6 +359,8 @@ type WindowsHost struct {
 	chromium             *edge.Chromium
 	alwaysOnTop          bool
 	frameless            bool
+	startMinimized       bool
+	msgTaskbarCreated    uintptr
 	replaceCopilot       bool
 	winCRegistered       bool
 	copilotKeyRegistered bool
@@ -358,6 +375,29 @@ type WindowsHost struct {
 
 	dispatchMu sync.Mutex
 	dispatchQ  []func()
+
+	automationAborted atomic.Bool
+	emergencyMu       sync.Mutex
+	onEmergencyStop   func()
+}
+
+func (h *WindowsHost) SetStartMinimized(minimized bool) {
+	h.startMinimized = minimized
+}
+
+func (h *WindowsHost) SetEmergencyStopHandler(fn func()) {
+	h.emergencyMu.Lock()
+	h.onEmergencyStop = fn
+	h.emergencyMu.Unlock()
+}
+
+func (h *WindowsHost) EmergencyStopAutomation() {
+	h.automationAborted.Store(true)
+	h.ClearCanvasGuide()
+}
+
+func (h *WindowsHost) ResetAutomationAbort() {
+	h.automationAborted.Store(false)
 }
 
 var activeHost *WindowsHost
@@ -369,6 +409,8 @@ func newPlatformHost(store *ConfigStore) *WindowsHost {
 		cls, _ := windows.UTF16PtrFromString(windowClassName)
 		existing, _, _ := procFindWindowW.Call(uintptr(unsafe.Pointer(cls)), 0)
 		if existing != 0 {
+			// Ensure a tray-hidden instance becomes visible and focused immediately.
+			procShowWindow.Call(existing, swShow)
 			procShowWindow.Call(existing, swRestore)
 			procSetForegroundWindow.Call(existing)
 		}
@@ -389,7 +431,7 @@ func newPlatformHost(store *ConfigStore) *WindowsHost {
 		frameless:      cfg.FramelessFloating,
 		replaceCopilot: cfg.ReplaceCopilot,
 		opacity:        op,
-		mode:           cfg.WindowMode,
+		mode:           NormalizeWindowMode(cfg.WindowMode),
 		mutexHandle:    h,
 	}
 }
@@ -413,46 +455,111 @@ func (h *WindowsHost) drainDispatch() {
 	}
 }
 
-func (h *WindowsHost) positionForMode(mode string) (int32, int32, int32, int32) {
-	var wa rect
-	r, _, _ := procSystemParametersInfoW.Call(spiGetWorkArea, 0, uintptr(unsafe.Pointer(&wa)), 0)
-	if r == 0 {
-		wa = rect{0, 0, 1280, 720}
+func (h *WindowsHost) activeMonitorWorkArea() WorkArea {
+	if h.hwnd != 0 {
+		hMon, _, _ := procMonitorFromWindow.Call(h.hwnd, 2) // MONITOR_DEFAULTTONEAREST
+		if hMon != 0 {
+			var mi monitorInfo
+			mi.cbSize = uint32(unsafe.Sizeof(mi))
+			if ok, _, _ := procGetMonitorInfoW.Call(hMon, uintptr(unsafe.Pointer(&mi))); ok != 0 {
+				wa := WorkArea{
+					Left:   mi.rcWork.Left,
+					Top:    mi.rcWork.Top,
+					Right:  mi.rcWork.Right,
+					Bottom: mi.rcWork.Bottom,
+				}
+				if wa.Valid() {
+					return wa
+				}
+			}
+		}
 	}
-	switch mode {
-	case "mini":
-		w, ht := int32(224), int32(224)
-		return wa.Right - w - 24, wa.Bottom - ht - 24, w, ht
-	case "docked":
-		// Full-height Windows Copilot right-edge sidebar dock
-		w := int32(410)
-		if wa.Right-wa.Left < 900 {
-			w = int32(350)
+	var raw rect
+	if r, _, _ := procSystemParametersInfoW.Call(spiGetWorkArea, 0, uintptr(unsafe.Pointer(&raw)), 0); r != 0 {
+		wa := WorkArea{Left: raw.Left, Top: raw.Top, Right: raw.Right, Bottom: raw.Bottom}
+		if wa.Valid() {
+			return wa
 		}
-		ht := wa.Bottom - wa.Top
-		return wa.Right - w, wa.Top, w, ht
-	case "studio":
-		w, ht := int32(980), int32(700)
-		x := wa.Left + (wa.Right-wa.Left-w)/2
-		y := wa.Top + (wa.Bottom-wa.Top-ht)/2
-		if x < wa.Left {
-			x = wa.Left + 20
+	}
+	return WorkArea{Left: 0, Top: 0, Right: 1280, Bottom: 720}
+}
+
+func (h *WindowsHost) positionForMode(mode string) (int32, int32, int32, int32) {
+	wa := h.activeMonitorWorkArea()
+	cfg := h.store.Get()
+	r := ComputeWindowRect(mode, wa, cfg.SnapCorner, cfg.FloatingX, cfg.FloatingY, cfg.HasFloatingPos)
+	return r.X, r.Y, r.Width, r.Height
+}
+
+func (h *WindowsHost) applySnap(corner string) {
+	if h.hwnd == 0 {
+		return
+	}
+	wa := h.activeMonitorWorkArea()
+	r := ComputeSnapRect(h.mode, wa, corner)
+	z := hwndNoTopMost
+	if h.alwaysOnTop || h.mode == "docked" || h.mode == "mini" {
+		z = hwndTopMost
+	}
+	procSetWindowPos.Call(h.hwnd, z, uintptr(r.X), uintptr(r.Y), uintptr(r.Width), uintptr(r.Height), swpShowWindow|swpFrameChanged)
+	h.applyWindowRegion(r.Width, r.Height)
+	if h.chromium != nil {
+		h.chromium.Resize()
+	}
+}
+
+func (h *WindowsHost) reclampCurrentWindow() {
+	if h.hwnd == 0 {
+		return
+	}
+	if h.mode == "docked" {
+		h.applyMode("docked")
+		return
+	}
+	var cur rect
+	if ok, _, _ := procGetWindowRect.Call(h.hwnd, uintptr(unsafe.Pointer(&cur))); ok == 0 {
+		return
+	}
+	wa := h.activeMonitorWorkArea()
+	clamped := ClampWindowToWorkArea(WindowRect{
+		X:      cur.Left,
+		Y:      cur.Top,
+		Width:  cur.Right - cur.Left,
+		Height: cur.Bottom - cur.Top,
+	}, wa)
+	if clamped.X != cur.Left || clamped.Y != cur.Top || clamped.Width != (cur.Right-cur.Left) || clamped.Height != (cur.Bottom-cur.Top) {
+		procSetWindowPos.Call(h.hwnd, 0, uintptr(clamped.X), uintptr(clamped.Y), uintptr(clamped.Width), uintptr(clamped.Height), swpNoZOrder|swpNoActivate)
+		h.applyWindowRegion(clamped.Width, clamped.Height)
+		if h.chromium != nil {
+			h.chromium.Resize()
 		}
-		if y < wa.Top {
-			y = wa.Top + 20
-		}
-		return x, y, w, ht
-	default:
-		w, ht := int32(370), int32(576)
-		x := wa.Right - w - 20
-		y := wa.Bottom - ht - 20
-		if x < wa.Left {
-			x = wa.Left + 12
-		}
-		if y < wa.Top {
-			y = wa.Top + 12
-		}
-		return x, y, w, ht
+	}
+}
+
+func (h *WindowsHost) persistCurrentFloatingPosition() {
+	if h.hwnd == 0 || (h.mode != "floating" && h.mode != "mini") {
+		return
+	}
+	var cur rect
+	if ok, _, _ := procGetWindowRect.Call(h.hwnd, uintptr(unsafe.Pointer(&cur))); ok == 0 {
+		return
+	}
+	wa := h.activeMonitorWorkArea()
+	clamped := ClampWindowToWorkArea(WindowRect{
+		X:      cur.Left,
+		Y:      cur.Top,
+		Width:  cur.Right - cur.Left,
+		Height: cur.Bottom - cur.Top,
+	}, wa)
+	if clamped.X != cur.Left || clamped.Y != cur.Top {
+		procSetWindowPos.Call(h.hwnd, 0, uintptr(clamped.X), uintptr(clamped.Y), 0, 0, swpNoSize|swpNoZOrder|swpNoActivate)
+	}
+	if h.store != nil {
+		_ = h.store.Update(func(c *AppConfig) {
+			c.FloatingX = clamped.X
+			c.FloatingY = clamped.Y
+			c.HasFloatingPos = true
+		})
 	}
 }
 
@@ -524,14 +631,14 @@ func (h *WindowsHost) applyTopMost() {
 }
 
 func (h *WindowsHost) applyMode(mode string) {
-	h.mode = mode
+	h.mode = NormalizeWindowMode(mode)
 	if h.hwnd == 0 {
 		return
 	}
 	h.applyWindowChrome()
-	x, y, w, ht := h.positionForMode(mode)
+	x, y, w, ht := h.positionForMode(h.mode)
 	z := hwndNoTopMost
-	if h.alwaysOnTop || mode == "docked" || mode == "mini" {
+	if h.alwaysOnTop || h.mode == "docked" || h.mode == "mini" {
 		z = hwndTopMost
 	}
 	procSetWindowPos.Call(h.hwnd, z, uintptr(x), uintptr(y), uintptr(w), uintptr(ht), swpShowWindow|swpFrameChanged)
@@ -563,11 +670,30 @@ func (h *WindowsHost) unregisterCopilotHotkeys() {
 	h.copilotKeyRegistered = false
 }
 
-func (h *WindowsHost) SetMode(mode string)        { h.dispatch(func() { h.applyMode(mode) }) }
-func (h *WindowsHost) SetTopMost(top bool)        { h.dispatch(func() { h.alwaysOnTop = top; h.applyTopMost() }) }
-func (h *WindowsHost) SetOpacity(percent int)     { h.dispatch(func() { h.opacity = percent; h.applyOpacity() }) }
-func (h *WindowsHost) HideToTray()                { h.dispatch(func() { if h.hwnd != 0 { procShowWindow.Call(h.hwnd, swHide) } }) }
-func (h *WindowsHost) Quit()                      { h.dispatch(func() { if h.hwnd != 0 { procDestroyWindow.Call(h.hwnd) } }) }
+func (h *WindowsHost) SetMode(mode string) { h.dispatch(func() { h.applyMode(mode) }) }
+func (h *WindowsHost) SetTopMost(top bool) {
+	h.dispatch(func() { h.alwaysOnTop = top; h.applyTopMost() })
+}
+func (h *WindowsHost) SetOpacity(percent int) {
+	h.dispatch(func() { h.opacity = percent; h.applyOpacity() })
+}
+func (h *WindowsHost) SnapWindow(corner string) {
+	h.dispatch(func() { h.applySnap(corner) })
+}
+func (h *WindowsHost) HideToTray() {
+	h.dispatch(func() {
+		if h.hwnd != 0 {
+			procShowWindow.Call(h.hwnd, swHide)
+		}
+	})
+}
+func (h *WindowsHost) Quit() {
+	h.dispatch(func() {
+		if h.hwnd != 0 {
+			procDestroyWindow.Call(h.hwnd)
+		}
+	})
+}
 
 func (h *WindowsHost) SetFrameless(frameless bool) {
 	h.dispatch(func() {
@@ -672,6 +798,10 @@ func (h *WindowsHost) showTrayMenu() {
 		flFlags |= mfChecked
 	}
 	addItem(flFlags, idTrayFrameless, "Borderless Floating Window")
+	addItem(mfString, idTraySnapReset, "Snap Back to Corner (Reset Position)")
+	procAppendMenuW.Call(menu, mfSeparator, 0, 0)
+	addItem(mfString, idTrayPrivacy, "Toggle Privacy Pause  (Ctrl+Shift+P)")
+	addItem(mfString, idTrayEmergencyStop, "Emergency Stop Automation  (Ctrl+Shift+X)")
 	procAppendMenuW.Call(menu, mfSeparator, 0, 0)
 	addItem(mfString, idTrayQuit, "Quit Lavisto Agent")
 
@@ -684,6 +814,10 @@ func (h *WindowsHost) showTrayMenu() {
 func wndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 	h := activeHost
 	if h != nil && hwnd == h.hwnd {
+		if h.msgTaskbarCreated != 0 && msg == h.msgTaskbarCreated {
+			h.addTrayIcon()
+			return 0
+		}
 		switch msg {
 		case wmAppDispatch:
 			h.drainDispatch()
@@ -692,10 +826,52 @@ func wndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 			if h.chromium != nil {
 				h.chromium.Resize()
 			}
+			var r rect
+			if ok, _, _ := procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&r))); ok != 0 {
+				h.applyWindowRegion(r.Right-r.Left, r.Bottom-r.Top)
+			}
 			return 0
 		case wmMove, wmMoving:
 			if h.chromium != nil {
 				_ = h.chromium.NotifyParentWindowPositionChanged()
+			}
+			return 0
+		case wmExitSizeMove:
+			h.persistCurrentFloatingPosition()
+			return 0
+		case wmDisplayChange:
+			h.reclampCurrentWindow()
+			return 0
+		case wmDpiChanged:
+			if lParam != 0 {
+				suggested := (*rect)(osPtr(lParam))
+				w := suggested.Right - suggested.Left
+				ht := suggested.Bottom - suggested.Top
+				clamped := ClampWindowToWorkArea(WindowRect{X: suggested.Left, Y: suggested.Top, Width: w, Height: ht}, h.activeMonitorWorkArea())
+				procSetWindowPos.Call(hwnd, 0, uintptr(clamped.X), uintptr(clamped.Y), uintptr(clamped.Width), uintptr(clamped.Height), swpNoZOrder|swpNoActivate)
+				h.applyWindowRegion(clamped.Width, clamped.Height)
+				if h.chromium != nil {
+					h.chromium.Resize()
+				}
+			} else {
+				h.reclampCurrentWindow()
+			}
+			return 0
+		case wmPowerBroadcast:
+			if wParam == pbtApmResumeAutomatic || wParam == pbtApmResumeSuspend {
+				h.reclampCurrentWindow()
+				if h.chromium != nil {
+					h.chromium.Eval(`window.__lavistoSystemResume && window.__lavistoSystemResume()`)
+				}
+			}
+			return 1
+		case wmQueryEndSession:
+			return 1
+		case wmEndSession:
+			if wParam != 0 {
+				h.UpdateSubtitleOverlay(false, "", "")
+				h.ClearCanvasGuide()
+				h.removeTrayIcon()
 			}
 			return 0
 		case wmActivate:
@@ -725,6 +901,18 @@ func wndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 			case hotkeyPrivacy:
 				if h.chromium != nil {
 					h.chromium.Eval(`window.__lavistoGlobalPrivacyHotkey && window.__lavistoGlobalPrivacyHotkey()`)
+				}
+			case hotkeyEmergencyStop:
+				// Immediately halt native automation in Go before waiting on WebView JS.
+				h.EmergencyStopAutomation()
+				h.emergencyMu.Lock()
+				cb := h.onEmergencyStop
+				h.emergencyMu.Unlock()
+				if cb != nil {
+					go cb()
+				}
+				if h.chromium != nil {
+					h.chromium.Eval(`window.__lavistoGlobalEmergencyStop && window.__lavistoGlobalEmergencyStop()`)
 				}
 			}
 			return 0
@@ -776,6 +964,29 @@ func wndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 					h.chromium.Resize()
 				}
 				_ = h.store.Update(func(c *AppConfig) { c.FramelessFloating = h.frameless })
+			case idTraySnapReset:
+				_ = h.store.Update(func(c *AppConfig) {
+					c.SnapCorner = "bottom-right"
+					c.HasFloatingPos = false
+					c.FloatingX = 0
+					c.FloatingY = 0
+				})
+				h.applySnap("bottom-right")
+			case idTrayPrivacy:
+				if h.chromium != nil {
+					h.chromium.Eval(`window.__lavistoGlobalPrivacyHotkey && window.__lavistoGlobalPrivacyHotkey()`)
+				}
+			case idTrayEmergencyStop:
+				h.EmergencyStopAutomation()
+				h.emergencyMu.Lock()
+				cb := h.onEmergencyStop
+				h.emergencyMu.Unlock()
+				if cb != nil {
+					go cb()
+				}
+				if h.chromium != nil {
+					h.chromium.Eval(`window.__lavistoGlobalEmergencyStop && window.__lavistoGlobalEmergencyStop()`)
+				}
 			case idTrayQuit:
 				procDestroyWindow.Call(hwnd)
 			}
@@ -790,6 +1001,7 @@ func wndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 			procUnregisterHotKey.Call(hwnd, hotkeyCopilotHw)
 			procUnregisterHotKey.Call(hwnd, hotkeySnip)
 			procUnregisterHotKey.Call(hwnd, hotkeyPrivacy)
+			procUnregisterHotKey.Call(hwnd, hotkeyEmergencyStop)
 			h.UpdateSubtitleOverlay(false, "", "")
 			h.ClearCanvasGuide()
 			h.removeTrayIcon()
@@ -801,7 +1013,7 @@ func wndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 	return r
 }
 
-func (h *WindowsHost) Run(appURL string) {
+func (h *WindowsHost) Run(appURL, sessionToken string) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	if h.mutexHandle != 0 {
@@ -815,6 +1027,10 @@ func (h *WindowsHost) Run(appURL string) {
 	}
 
 	procCoInitializeEx.Call(0, 2)
+
+	if tbName, err := windows.UTF16PtrFromString("TaskbarCreated"); err == nil {
+		h.msgTaskbarCreated, _, _ = procRegisterWindowMessageW.Call(uintptr(unsafe.Pointer(tbName)))
+	}
 
 	hInst, _, _ := procGetModuleHandleW.Call(0)
 	clsPtr, _ := windows.UTF16PtrFromString(windowClassName)
@@ -843,11 +1059,15 @@ func (h *WindowsHost) Run(appURL string) {
 	if h.alwaysOnTop || h.mode == "docked" || h.mode == "mini" {
 		exStyle |= wsExTopMost
 	}
-	initStyle := uintptr(wsOverlappedWindow | wsVisible)
+	visFlag := uintptr(wsVisible)
+	if h.startMinimized {
+		visFlag = 0
+	}
+	initStyle := uintptr(wsOverlappedWindow) | visFlag
 	if h.mode == "mini" {
-		initStyle = wsPopup | wsVisible
+		initStyle = wsPopup | visFlag
 	} else if h.shouldUseFrameless() {
-		initStyle = wsPopup | wsThickFrame | wsVisible
+		initStyle = wsPopup | wsThickFrame | visFlag
 	}
 
 	activeHost = h
@@ -874,13 +1094,18 @@ func (h *WindowsHost) Run(appURL string) {
 
 	h.applyOpacity()
 	h.applyWindowRegion(w, ht)
-	procShowWindow.Call(hwnd, swShow)
-	procUpdateWindow.Call(hwnd)
+	if h.startMinimized {
+		procShowWindow.Call(hwnd, swHide)
+	} else {
+		procShowWindow.Call(hwnd, swShow)
+		procUpdateWindow.Call(hwnd)
+	}
 	h.addTrayIcon()
 	procRegisterHotKey.Call(hwnd, hotkeyToggle, modControl|modShift|modNoRepeat, uintptr('L'))
 	procRegisterHotKey.Call(hwnd, hotkeyMic, modControl|modShift|modNoRepeat, vkSpace)
 	procRegisterHotKey.Call(hwnd, hotkeySnip, modControl|modShift|modNoRepeat, uintptr('S'))
 	procRegisterHotKey.Call(hwnd, hotkeyPrivacy, modControl|modShift|modNoRepeat, uintptr('P'))
+	procRegisterHotKey.Call(hwnd, hotkeyEmergencyStop, modControl|modShift|modNoRepeat, uintptr('X'))
 	if h.replaceCopilot {
 		h.registerCopilotHotkeys()
 	}
@@ -911,6 +1136,21 @@ func (h *WindowsHost) Run(appURL string) {
 		_ = settings.PutAreDefaultContextMenusEnabled(false)
 		_ = settings.PutAreDevToolsEnabled(false)
 	}
+
+	// Securely deliver the per-launch session token strictly inside the trusted embedded WebView2 document context.
+	// Origin-checked, non-enumerable, one-time readable getter; never placed in URLs, HTML, logs, or persistent files.
+	expectedOrigin := strings.TrimRight(appURL, "/")
+	tokenInitScript := fmt.Sprintf(`(function(){
+		if (window.location.origin !== %q) return;
+		var _t = %q;
+		Object.defineProperty(window, "__lavistoTakeToken", {
+			value: function(){ var v = _t; _t = ""; return v; },
+			writable: false,
+			enumerable: false,
+			configurable: true
+		});
+	})();`, expectedOrigin, sessionToken)
+	chromium.Init(tokenInitScript)
 
 	chromium.Resize()
 	chromium.Navigate(appURL)
@@ -1211,9 +1451,12 @@ func (h *WindowsHost) captureMonitorRegionJPEG(bounds ScreenBounds, markScreenX,
 	defer procDeleteObject.Call(hBmp)
 
 	oldObj, _, _ := procSelectObject.Call(hdcMem, hBmp)
-	defer procSelectObject.Call(hdcMem, oldObj)
-
-	procBitBlt.Call(hdcMem, 0, 0, uintptr(srcW), uintptr(srcH), hdcScreen, uintptr(bounds.Left), uintptr(bounds.Top), srccopy)
+	bitOK, _, _ := procBitBlt.Call(hdcMem, 0, 0, uintptr(srcW), uintptr(srcH), hdcScreen, uintptr(int32(bounds.Left)), uintptr(int32(bounds.Top)), srccopy)
+	// Win32 GetDIBits requires hBmp NOT be selected into any DC when called.
+	procSelectObject.Call(hdcMem, oldObj)
+	if bitOK == 0 {
+		return "", errors.New("BitBlt screen capture failed")
+	}
 
 	var bi bitmapInfo
 	bi.bmiHeader.biSize = uint32(unsafe.Sizeof(bi.bmiHeader))
@@ -1232,6 +1475,9 @@ func (h *WindowsHost) captureMonitorRegionJPEG(bounds ScreenBounds, markScreenX,
 	dstW, dstH := srcW, srcH
 	if dstW > 896 {
 		dstH = dstH * 896 / dstW
+		if dstH < 1 {
+			dstH = 1
+		}
 		dstW = 896
 	}
 	img := image.NewRGBA(image.Rect(0, 0, dstW, dstH))
@@ -1277,75 +1523,59 @@ func (h *WindowsHost) captureMonitorRegionJPEG(bounds ScreenBounds, markScreenX,
 }
 
 func (h *WindowsHost) OpenTarget(target string, extraApproved []string) error {
-	t := strings.TrimSpace(target)
-	if t == "" {
-		return errors.New("empty target")
+	resolved, kind, _, err := ValidateLaunchTarget(target, extraApproved)
+	if err != nil {
+		return err
 	}
-	lower := strings.ToLower(t)
-	home, _ := os.UserHomeDir()
-
-	switch lower {
-	case "documents":
-		t = filepath.Join(home, "Documents")
-	case "downloads":
-		t = filepath.Join(home, "Downloads")
-	case "desktop":
-		t = filepath.Join(home, "Desktop")
-	case "settings":
-		t = "ms-settings:"
-	}
-
-	allowed := strings.HasPrefix(lower, "https://") ||
-		strings.HasPrefix(lower, "http://") ||
-		strings.HasPrefix(strings.ToLower(t), "ms-settings:") ||
-		strings.HasPrefix(strings.ToLower(t), "ms-screenclip:") ||
-		lower == "documents" || lower == "downloads" || lower == "desktop" ||
-		IsSafeUserFilePath(t)
-
-	safeApps := map[string]string{
-		"notepad": "notepad.exe", "notepad.exe": "notepad.exe",
-		"calc": "calc.exe", "calc.exe": "calc.exe",
-		"explorer": "explorer.exe", "explorer.exe": "explorer.exe",
-		"mspaint": "mspaint.exe", "mspaint.exe": "mspaint.exe",
-		"taskmgr": "taskmgr.exe",
-		"chrome": "chrome", "msedge": "msedge", "edge": "msedge",
-		"code": "code", "vscode": "code",
-		"spotify": "spotify",
-		"winword": "winword", "word": "winword",
-		"excel": "excel", "powerpnt": "powerpnt", "powerpoint": "powerpnt",
-		"discord": "discord",
-	}
-	if mapped, ok := safeApps[lower]; ok {
-		t = mapped
-		allowed = true
-	}
-	if !allowed {
-		for _, app := range extraApproved {
-			if lower == app && !strings.ContainsAny(app, "&|;><`") {
-				allowed = true
-				break
-			}
+	if kind == "folder" {
+		home, _ := os.UserHomeDir()
+		switch resolved {
+		case "documents":
+			resolved = filepath.Join(home, "Documents")
+		case "downloads":
+			resolved = filepath.Join(home, "Downloads")
+		case "desktop":
+			resolved = filepath.Join(home, "Desktop")
+		case "notes_folder":
+			resolved = filepath.Join(home, "Documents", "Lavisto Notes")
+			_ = os.MkdirAll(resolved, 0o755)
+		case "art_folder":
+			resolved = filepath.Join(home, "Pictures", "Lavisto Art")
+			_ = os.MkdirAll(resolved, 0o755)
 		}
 	}
-	if !allowed {
-		return errors.New("target not in approved apps list (you can add custom apps in Studio → Desktop)")
+	verb, err := windows.UTF16PtrFromString("open")
+	if err != nil {
+		return errors.New("invalid launch verb")
 	}
-	verb, _ := windows.UTF16PtrFromString("open")
-	file, _ := windows.UTF16PtrFromString(t)
+	file, err := windows.UTF16PtrFromString(resolved)
+	if err != nil {
+		return errors.New("invalid launch target encoding")
+	}
 	r, _, _ := procShellExecuteW.Call(0, uintptr(unsafe.Pointer(verb)), uintptr(unsafe.Pointer(file)), 0, 0, swShow)
 	if r <= 32 {
-		return errors.New("Windows could not open " + t)
+		return errors.New("Windows could not open requested target")
 	}
 	return nil
 }
 
 func (h *WindowsHost) OpenInPaint(filePath string) error {
-	if !IsSafeUserFilePath(filePath) {
-		return errors.New("file path outside allowed user folders")
+	cleanPath, err := ValidateOpenInPaintPath(filePath)
+	if err != nil {
+		return err
 	}
-	verb, _ := windows.UTF16PtrFromString("open")
-	exe, _ := windows.UTF16PtrFromString("mspaint.exe")
-	params, _ := windows.UTF16PtrFromString(`"` + filePath + `"`)
+	verb, err := windows.UTF16PtrFromString("open")
+	if err != nil {
+		return errors.New("invalid Paint launch verb")
+	}
+	exe, err := windows.UTF16PtrFromString("mspaint.exe")
+	if err != nil {
+		return errors.New("invalid Paint executable")
+	}
+	params, err := windows.UTF16PtrFromString(`"` + cleanPath + `"`)
+	if err != nil {
+		return errors.New("invalid Paint file parameter")
+	}
 	r, _, _ := procShellExecuteW.Call(0, uintptr(unsafe.Pointer(verb)), uintptr(unsafe.Pointer(exe)), uintptr(unsafe.Pointer(params)), 0, swShow)
 	if r <= 32 {
 		return errors.New("could not open image in Paint")
@@ -1529,6 +1759,16 @@ func (h *WindowsHost) WatchUserSteps(stopCh <-chan struct{}, onStep func(Recorde
 		case <-stopCh:
 			return
 		case <-ticker.C:
+			var neverWatch []string
+			if h.store != nil {
+				cfg := h.store.Get()
+				if cfg.PrivacyPaused || !cfg.AllowScreenCapture {
+					prevL = isKeyDown(0x01)
+					prevR = isKeyDown(0x02)
+					continue
+				}
+				neverWatch = cfg.NeverWatchApps
+			}
 			fg, _, _ := procGetForegroundWindow.Call()
 			if fg == 0 || fg == h.hwnd {
 				prevL = isKeyDown(0x01)
@@ -1541,6 +1781,12 @@ func (h *WindowsHost) WatchUserSteps(stopCh <-chan struct{}, onStep func(Recorde
 				continue
 			}
 			title := h.GetActiveWindow()
+			// Never capture screenshots or steps from user "Never watch" apps, password managers, banking pages, private browsers, or admin shells.
+			if blocked, _ := IsBlockedAutomationAppWithCustom(appName, title, neverWatch); blocked {
+				prevL = isKeyDown(0x01)
+				prevR = isKeyDown(0x02)
+				continue
+			}
 			var wr rect
 			procGetWindowRect.Call(fg, uintptr(unsafe.Pointer(&wr)))
 			winW := float64(wr.Right - wr.Left)
@@ -1617,6 +1863,9 @@ func (h *WindowsHost) WatchUserSteps(stopCh <-chan struct{}, onStep func(Recorde
 							parts = append(parts, string(rune(vk)))
 							shortcut := strings.Join(parts, "+")
 							lastHotkeyAt = now
+							if IsDangerousShortcut(shortcut) {
+								break
+							}
 							shot, _ := h.captureAnnotatedJPEG(fg, -1, -1)
 							onStep(RecordedAction{
 								Timestamp:   ts,
@@ -1823,29 +2072,80 @@ func (h *WindowsHost) ShowSpotlight(screenX, screenY int) {
 }
 
 func (h *WindowsHost) ClickAt(screenX, screenY int, doubleClick bool) error {
+	if h.automationAborted.Load() || isKeyDown(0x1B) {
+		return errors.New("click aborted by Emergency Stop")
+	}
 	h.ShowSpotlight(screenX, screenY)
 	time.Sleep(240 * time.Millisecond)
+	if h.automationAborted.Load() || isKeyDown(0x1B) {
+		return errors.New("click aborted by Emergency Stop")
+	}
 	procSetCursorPos.Call(uintptr(screenX), uintptr(screenY))
 	time.Sleep(120 * time.Millisecond)
+	if h.automationAborted.Load() || isKeyDown(0x1B) {
+		return errors.New("click aborted by Emergency Stop")
+	}
 	procMouseEvent.Call(0x0002, 0, 0, 0, 0)
 	procMouseEvent.Call(0x0004, 0, 0, 0, 0)
 	if doubleClick {
 		time.Sleep(60 * time.Millisecond)
+		if h.automationAborted.Load() || isKeyDown(0x1B) {
+			return errors.New("click aborted by Emergency Stop")
+		}
 		procMouseEvent.Call(0x0002, 0, 0, 0, 0)
 		procMouseEvent.Call(0x0004, 0, 0, 0, 0)
 	}
 	return nil
 }
 
+func sleepInterruptible(d time.Duration, stopCh <-chan struct{}, aborted *atomic.Bool) error {
+	deadline := time.Now().Add(d)
+	for {
+		select {
+		case <-stopCh:
+			return errors.New("replay stopped")
+		default:
+		}
+		if aborted.Load() || isKeyDown(0x1B) {
+			return errors.New("replay aborted by Emergency Stop")
+		}
+		rem := time.Until(deadline)
+		if rem <= 0 {
+			return nil
+		}
+		step := 40 * time.Millisecond
+		if rem < step {
+			step = rem
+		}
+		t := time.NewTimer(step)
+		select {
+		case <-stopCh:
+			t.Stop()
+			return errors.New("replay stopped")
+		case <-t.C:
+		}
+	}
+}
+
 func (h *WindowsHost) ReplayWorkflowActions(wf LearnedWorkflow, stopCh <-chan struct{}, onProgress func(string)) error {
+	if h.automationAborted.Load() {
+		return errors.New("replay halted by Emergency Stop")
+	}
+	if err := ValidateWorkflowForReplay(wf); err != nil {
+		return err
+	}
 	// Automatically bring the learned app window into focus first!
 	targetHwnd := h.focusAppWindow(wf.AppName, wf.WindowHint)
 	if targetHwnd != 0 {
-		onProgress("Focused " + wf.AppName + " — starting replay (ESC to stop)")
-		time.Sleep(700 * time.Millisecond)
+		onProgress("Focused " + wf.AppName + " — starting replay (ESC or Ctrl+Shift+X to stop)")
+		if err := sleepInterruptible(700*time.Millisecond, stopCh, &h.automationAborted); err != nil {
+			return err
+		}
 	} else {
-		onProgress("Starting replay in 1.2s — click target app (ESC to stop)")
-		time.Sleep(1200 * time.Millisecond)
+		onProgress("Starting replay in 1.2s — click target app (ESC or Ctrl+Shift+X to stop)")
+		if err := sleepInterruptible(1200*time.Millisecond, stopCh, &h.automationAborted); err != nil {
+			return err
+		}
 	}
 
 	for i, act := range wf.Actions {
@@ -1854,16 +2154,27 @@ func (h *WindowsHost) ReplayWorkflowActions(wf LearnedWorkflow, stopCh <-chan st
 			return errors.New("replay stopped")
 		default:
 		}
-		if isKeyDown(0x1B) {
-			return errors.New("replay aborted with ESC")
+		if h.automationAborted.Load() || isKeyDown(0x1B) {
+			return errors.New("replay aborted by Emergency Stop")
 		}
 		if act.Kind == "window_switch" {
 			continue
 		}
+		// Never replay clicks or hotkeys if a user "Never watch" app, password manager, banking window, or admin shell gained focus.
+		var neverWatch []string
+		if h.store != nil {
+			neverWatch = h.store.Get().NeverWatchApps
+		}
+		if blocked, label := IsBlockedAutomationAppWithCustom(h.GetActiveAppName(), h.GetActiveWindow(), neverWatch); blocked {
+			return fmt.Errorf("replay halted: focused window is protected (%s)", label)
+		}
 
-		onProgress("Step " + strconv.Itoa(i+1) + "/" + strconv.Itoa(len(wf.Actions)) + ": " + act.Kind + " in " + act.AppName + " (ESC to stop)")
+		onProgress("Step " + strconv.Itoa(i+1) + "/" + strconv.Itoa(len(wf.Actions)) + ": " + act.Kind + " in " + act.AppName + " (ESC / Ctrl+Shift+X to stop)")
 
 		if act.Kind == "hotkey" && act.Shortcut != "" {
+			if IsDangerousShortcut(act.Shortcut) {
+				return fmt.Errorf("replay halted: blocked shortcut %s", act.Shortcut)
+			}
 			sendShortcutCombo(act.Shortcut)
 		} else if act.Kind == "click" || act.Kind == "double_click" || act.Kind == "right_click" {
 			fg, _, _ := procGetForegroundWindow.Call()
@@ -1882,7 +2193,9 @@ func (h *WindowsHost) ReplayWorkflowActions(wf LearnedWorkflow, stopCh <-chan st
 			}
 			h.ShowSpotlight(int(tx), int(ty))
 			procSetCursorPos.Call(uintptr(tx), uintptr(ty))
-			time.Sleep(220 * time.Millisecond)
+			if err := sleepInterruptible(220*time.Millisecond, stopCh, &h.automationAborted); err != nil {
+				return err
+			}
 			if act.Kind == "right_click" {
 				procMouseEvent.Call(0x0008, 0, 0, 0, 0)
 				procMouseEvent.Call(0x0010, 0, 0, 0, 0)
@@ -1890,23 +2203,17 @@ func (h *WindowsHost) ReplayWorkflowActions(wf LearnedWorkflow, stopCh <-chan st
 				procMouseEvent.Call(0x0002, 0, 0, 0, 0)
 				procMouseEvent.Call(0x0004, 0, 0, 0, 0)
 				if act.Kind == "double_click" {
-					time.Sleep(60 * time.Millisecond)
+					if err := sleepInterruptible(60*time.Millisecond, stopCh, &h.automationAborted); err != nil {
+						return err
+					}
 					procMouseEvent.Call(0x0002, 0, 0, 0, 0)
 					procMouseEvent.Call(0x0004, 0, 0, 0, 0)
 				}
 			}
 		}
 
-		for step := 0; step < 10; step++ {
-			select {
-			case <-stopCh:
-				return errors.New("replay stopped")
-			default:
-			}
-			if isKeyDown(0x1B) {
-				return errors.New("replay aborted with ESC")
-			}
-			time.Sleep(100 * time.Millisecond)
+		if err := sleepInterruptible(1000*time.Millisecond, stopCh, &h.automationAborted); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -2147,8 +2454,11 @@ func (h *WindowsHost) ShowCanvasGuide(shapes []GuideShape, bounds ScreenBounds, 
 	}(stopCh)
 }
 
-// DrawMouseStroke smoothly drags a brush stroke on the active canvas (ESC aborts immediately).
+// DrawMouseStroke smoothly drags a brush stroke on the active canvas (ESC or Ctrl+Shift+X aborts immediately).
 func (h *WindowsHost) DrawMouseStroke(points []NormPoint, bounds ScreenBounds) error {
+	if h.automationAborted.Load() {
+		return errors.New("stroke halted by Emergency Stop")
+	}
 	if len(points) < 2 {
 		return errors.New("need at least 2 points for a stroke")
 	}
@@ -2161,7 +2471,10 @@ func (h *WindowsHost) DrawMouseStroke(points []NormPoint, bounds ScreenBounds) e
 	x0, y0 := toScreen(points[0])
 	procSetCursorPos.Call(uintptr(x0), uintptr(y0))
 	time.Sleep(120 * time.Millisecond)
-	procMouseEvent.Call(0x0002, 0, 0, 0, 0) // MOUSEEVENTF_LEFTDOWN
+	if h.automationAborted.Load() || isKeyDown(0x1B) {
+		return errors.New("stroke aborted by Emergency Stop")
+	}
+	procMouseEvent.Call(0x0002, 0, 0, 0, 0)       // MOUSEEVENTF_LEFTDOWN
 	defer procMouseEvent.Call(0x0004, 0, 0, 0, 0) // Always release button safely
 
 	for i := 1; i < len(points); i++ {
@@ -2169,8 +2482,8 @@ func (h *WindowsHost) DrawMouseStroke(points []NormPoint, bounds ScreenBounds) e
 		bx, by := toScreen(points[i])
 		const steps = 16
 		for s := 1; s <= steps; s++ {
-			if isKeyDown(0x1B) {
-				return errors.New("stroke aborted with ESC")
+			if h.automationAborted.Load() || isKeyDown(0x1B) {
+				return errors.New("stroke aborted by Emergency Stop")
 			}
 			nx := ax + (bx-ax)*s/steps
 			ny := ay + (by-ay)*s/steps
@@ -2200,6 +2513,9 @@ type inputStruct struct {
 // TypeTextIntoActiveApp types arbitrary Unicode text (English, Persian, Arabic, etc.)
 // directly into the active Windows app using SendInput without clobbering the clipboard.
 func (h *WindowsHost) TypeTextIntoActiveApp(text string, pressEnter bool) error {
+	if h.automationAborted.Load() {
+		return errors.New("voice typing halted by Emergency Stop")
+	}
 	if text == "" && !pressEnter {
 		return errors.New("text is empty")
 	}
@@ -2226,23 +2542,33 @@ func (h *WindowsHost) TypeTextIntoActiveApp(text string, pressEnter bool) error 
 		}
 		procSendInput.Call(2, uintptr(unsafe.Pointer(&ev[0])), unsafe.Sizeof(ev[0]))
 	}
-
-	normalized := strings.ReplaceAll(text, "\r\n", "\n")
-	if len(normalized) > 4000 {
-		normalized = normalized[:4000]
+	sendSurrogatePair := func(high, low uint16) {
+		ev := [4]inputStruct{
+			{itype: inputKeyboard, ki: keybdInput{wScan: high, dwFlags: keyeventfUnicode}},
+			{itype: inputKeyboard, ki: keybdInput{wScan: low, dwFlags: keyeventfUnicode}},
+			{itype: inputKeyboard, ki: keybdInput{wScan: high, dwFlags: keyeventfUnicode | keyeventfKeyUp}},
+			{itype: inputKeyboard, ki: keybdInput{wScan: low, dwFlags: keyeventfUnicode | keyeventfKeyUp}},
+		}
+		procSendInput.Call(4, uintptr(unsafe.Pointer(&ev[0])), unsafe.Sizeof(ev[0]))
 	}
 
-	for i, r := range normalized {
-		if i%16 == 0 && isKeyDown(0x1B) {
-			return errors.New("voice typing aborted with ESC")
+	// Cap by Unicode runes (not raw UTF-8 bytes) so Persian, Arabic, and CJK text is never cut off or corrupted.
+	runes := NormalizeTypedTextRunes(text, 4000)
+
+	for i, r := range runes {
+		if h.automationAborted.Load() || (i%8 == 0 && isKeyDown(0x1B)) {
+			return errors.New("voice typing aborted by Emergency Stop")
 		}
 		if r == '\n' {
 			sendPair(vkReturn, 0, 0)
 			time.Sleep(10 * time.Millisecond)
 			continue
 		}
-		for _, u := range utf16.Encode([]rune{r}) {
-			sendPair(0, u, keyeventfUnicode)
+		units := utf16.Encode([]rune{r})
+		if len(units) == 2 {
+			sendSurrogatePair(units[0], units[1])
+		} else if len(units) == 1 {
+			sendPair(0, units[0], keyeventfUnicode)
 		}
 		time.Sleep(3 * time.Millisecond)
 	}
@@ -2387,8 +2713,12 @@ func (h *WindowsHost) captureMonitorRawBGRA(bounds ScreenBounds) ([]byte, error)
 	}
 	defer procDeleteObject.Call(hBmp)
 	oldObj, _, _ := procSelectObject.Call(hdcMem, hBmp)
-	defer procSelectObject.Call(hdcMem, oldObj)
-	procBitBlt.Call(hdcMem, 0, 0, uintptr(srcW), uintptr(srcH), hdcScreen, uintptr(bounds.Left), uintptr(bounds.Top), srccopy)
+	bitOK, _, _ := procBitBlt.Call(hdcMem, 0, 0, uintptr(srcW), uintptr(srcH), hdcScreen, uintptr(int32(bounds.Left)), uintptr(int32(bounds.Top)), srccopy)
+	// Win32 GetDIBits requires hBmp NOT be selected into any DC when called.
+	procSelectObject.Call(hdcMem, oldObj)
+	if bitOK == 0 {
+		return nil, errors.New("BitBlt screen capture failed")
+	}
 
 	var bi bitmapInfo
 	bi.bmiHeader.biSize = uint32(unsafe.Sizeof(bi.bmiHeader))
@@ -2728,6 +3058,3 @@ func (h *WindowsHost) UpdateSubtitleOverlay(enabled bool, speaker, text string) 
 		}
 	}()
 }
-
-
-

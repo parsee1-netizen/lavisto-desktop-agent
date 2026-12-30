@@ -20,20 +20,24 @@ func newPlatformHost(store *ConfigStore) *LinuxDevHost {
 	return &LinuxDevHost{store: store, replaceCopilot: store.Get().ReplaceCopilot}
 }
 
-func (h *LinuxDevHost) Run(appURL string) {
+func (h *LinuxDevHost) Run(appURL, _ string) {
 	fmt.Printf("Lavisto Desktop Agent v%s dev server running at %s\n", AppVersion, appURL)
 	ch := make(chan os.Signal, 1)
 	signal.Notify(ch, syscall.SIGINT, syscall.SIGTERM)
 	<-ch
 }
 
-func (h *LinuxDevHost) SetMode(mode string)          { log.Printf("[dev] SetMode(%s)", mode) }
-func (h *LinuxDevHost) SetTopMost(top bool)          { log.Printf("[dev] SetTopMost(%v)", top) }
-func (h *LinuxDevHost) SetFrameless(frameless bool)  { log.Printf("[dev] SetFrameless(%v)", frameless) }
-func (h *LinuxDevHost) SetOpacity(percent int)       { log.Printf("[dev] SetOpacity(%d%%)", percent) }
-func (h *LinuxDevHost) StartDrag()                   {}
-func (h *LinuxDevHost) HideToTray()                  { log.Printf("[dev] HideToTray()") }
-func (h *LinuxDevHost) Quit()                        { os.Exit(0) }
+func (h *LinuxDevHost) SetMode(mode string)         { log.Printf("[dev] SetMode(%s)", mode) }
+func (h *LinuxDevHost) SetTopMost(top bool)         { log.Printf("[dev] SetTopMost(%v)", top) }
+func (h *LinuxDevHost) SetFrameless(frameless bool) { log.Printf("[dev] SetFrameless(%v)", frameless) }
+func (h *LinuxDevHost) SetOpacity(percent int)      { log.Printf("[dev] SetOpacity(%d%%)", percent) }
+func (h *LinuxDevHost) SnapWindow(corner string)    { log.Printf("[dev] SnapWindow(%s)", corner) }
+func (h *LinuxDevHost) SetStartMinimized(minimized bool) {
+	log.Printf("[dev] SetStartMinimized(%v)", minimized)
+}
+func (h *LinuxDevHost) StartDrag()                      {}
+func (h *LinuxDevHost) HideToTray()                     { log.Printf("[dev] HideToTray()") }
+func (h *LinuxDevHost) Quit()                           { os.Exit(0) }
 func (h *LinuxDevHost) GetActiveWindow() string         { return "Lavisto Desktop Agent (Preview)" }
 func (h *LinuxDevHost) GetActiveAppName() string        { return "DemoApp" }
 func (h *LinuxDevHost) IsMeetingActive() (bool, string) { return false, "" }
@@ -151,6 +155,14 @@ func (h *LinuxDevHost) OpenInPaint(filePath string) error {
 	log.Printf("[dev] OpenInPaint(%s)", filePath)
 	return nil
 }
+
+func (h *LinuxDevHost) EmergencyStopAutomation() {
+	log.Printf("[dev] EmergencyStopAutomation()")
+}
+
+func (h *LinuxDevHost) ResetAutomationAbort() {}
+
+func (h *LinuxDevHost) SetEmergencyStopHandler(_ func()) {}
 
 func platformGetAutoStart() bool       { return false }
 func platformSetAutoStart(bool) error  { return nil }

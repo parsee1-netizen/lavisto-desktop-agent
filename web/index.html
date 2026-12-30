@@ -46,6 +46,26 @@
     </div>
   </div>
 
+  <!-- Explicit Privacy & Automation Consent Modal -->
+  <div id="consent-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="consent-title">
+    <div class="modal-card consent-card">
+      <div class="consent-head">
+        <span class="consent-shield" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4"/><path d="M12 16h.01"/></svg>
+        </span>
+        <div>
+          <h2 id="consent-title">Explicit Consent Required</h2>
+          <p id="consent-subtitle" class="muted">Review what Lavisto will access before enabling this feature.</p>
+        </div>
+      </div>
+      <ul id="consent-bullets" class="consent-bullets"></ul>
+      <div class="modal-actions">
+        <button id="btn-consent-accept" class="btn-primary" type="button">I Consent — Enable</button>
+        <button id="btn-consent-cancel" class="btn-ghost" type="button">Cancel</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Top Draggable Desktop Bar -->
   <header class="topbar" id="drag-topbar">
     <div class="brand-left" id="drag-handle" title="Drag anywhere to move Lavisto on your desktop">
@@ -60,6 +80,9 @@
     </div>
 
     <div class="window-controls">
+      <button id="btn-emergency-stop" class="icon-btn icon-estop" type="button" title="Global Emergency Stop — Halt All Desktop Automation Immediately (Ctrl+Shift+X / ESC)">
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="7.86 2 16.14 2 22 7.86 22 16.14 16.14 22 7.86 22 2 16.14 2 7.86 7.86 2"/><rect x="9" y="9" width="6" height="6" fill="currentColor" stroke="none"/></svg>
+      </button>
       <button id="btn-privacy-pause" class="icon-btn" type="button" title="Privacy Pause — Hardware Off for Cam, Mic &amp; Screen (Ctrl+Shift+P)">
         <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
       </button>
@@ -86,6 +109,26 @@
       </button>
     </div>
   </header>
+
+  <!-- Always-Visible Hardware & Capture Activity Indicator Bar -->
+  <div id="sensor-activity-bar" class="sensor-bar" role="status" aria-live="polite">
+    <span id="ind-cam" class="sensor-pill sensor-off" title="Camera hardware status">
+      <span class="sensor-dot"></span>
+      <span id="ind-cam-label">CAM OFF</span>
+    </span>
+    <span id="ind-mic" class="sensor-pill sensor-off" title="Microphone hardware status">
+      <span class="sensor-dot"></span>
+      <span id="ind-mic-label">MIC OFF</span>
+    </span>
+    <span id="ind-screen" class="sensor-pill sensor-off" title="Screen capture &amp; monitoring status">
+      <span class="sensor-dot"></span>
+      <span id="ind-screen-label">SCREEN OFF</span>
+    </span>
+    <button id="ind-auto" class="sensor-pill sensor-auto-stop hidden" type="button" title="Click to trigger Global Emergency Stop (Ctrl+Shift+X)">
+      <span class="sensor-dot"></span>
+      <span id="ind-auto-label">STOP AUTO</span>
+    </button>
+  </div>
 
   <!-- 1-Click Update Banner (only visible when a newer release exists on GitHub) -->
   <div id="update-banner" class="update-banner hidden">
@@ -264,17 +307,37 @@
               <div>
                 <label class="field-label" for="select-lang">Language</label>
                 <select id="select-lang">
-                  <option value="en-US">English (Auto)</option>
+                  <option value="auto">Auto-Detect (70+ Languages)</option>
+                  <option value="en-US">English (US)</option>
+                  <option value="en-GB">English (UK)</option>
                   <option value="fa-IR">Persian · فارسی</option>
-                  <option value="es-ES">Spanish</option>
-                  <option value="fr-FR">French</option>
-                  <option value="de-DE">German</option>
+                  <option value="es-ES">Spanish · Español</option>
+                  <option value="fr-FR">French · Français</option>
+                  <option value="de-DE">German · Deutsch</option>
                   <option value="ar-XA">Arabic · العربية</option>
                   <option value="zh-CN">Chinese · 中文</option>
                   <option value="ja-JP">Japanese · 日本語</option>
-                  <option value="tr-TR">Turkish</option>
+                  <option value="ko-KR">Korean · 한국어</option>
+                  <option value="tr-TR">Turkish · Türkçe</option>
+                  <option value="pt-BR">Portuguese · Português</option>
+                  <option value="it-IT">Italian · Italiano</option>
+                  <option value="ru-RU">Russian · Русский</option>
+                  <option value="hi-IN">Hindi · हिन्दी</option>
+                  <option value="nl-NL">Dutch · Nederlands</option>
+                  <option value="pl-PL">Polish · Polski</option>
+                  <option value="uk-UA">Ukrainian · Українська</option>
+                  <option value="vi-VN">Vietnamese · Tiếng Việt</option>
+                  <option value="id-ID">Indonesian · Bahasa</option>
                 </select>
               </div>
+            </div>
+            <div style="margin-top:8px;">
+              <label class="field-label" for="select-voice-sensitivity">Voice Pickup &amp; Latency Sensitivity</label>
+              <select id="select-voice-sensitivity">
+                <option value="balanced">Balanced (Default)</option>
+                <option value="high">High — Fast Pickup / Soft Voice</option>
+                <option value="low">Low — Reduce Background Room Noise</option>
+              </select>
             </div>
           </div>
 
@@ -436,11 +499,12 @@
         <div class="studio-scroll">
           <div class="studio-section privacy-box">
             <div class="section-head">
-              <h3>Camera, Mic &amp; Screen Privacy</h3>
+              <h3>Privacy, Consent &amp; Automation</h3>
               <span id="privacy-status-pill" class="tiny muted">Sensors Active</span>
             </div>
             <div class="chip-row" style="margin-bottom:6px;">
               <button id="btn-privacy-studio" class="chip-btn" type="button">Pause All Sensors (Ctrl+Shift+P)</button>
+              <button id="btn-emergency-stop-studio" class="chip-btn chip-danger" type="button">Emergency Stop (Ctrl+Shift+X)</button>
             </div>
             <label class="toggle-row">
               <span>
@@ -459,16 +523,23 @@
             <label class="toggle-row">
               <span>
                 <strong>Allow Screen Capture &amp; Vision</strong>
-                <small>Permits screenshots, Snip-to-Ask &amp; Paint Coach guides</small>
+                <small id="screen-consent-hint">Continuous screen monitoring requires explicit consent</small>
               </span>
               <input type="checkbox" id="toggle-allow-screen" checked />
             </label>
             <label class="toggle-row">
               <span>
                 <strong>Allow Clipboard Reading</strong>
-                <small>Permits Smart Clipboard pills and clipboard tool</small>
+                <small id="clipboard-consent-hint">Clipboard monitoring requires explicit consent</small>
               </span>
               <input type="checkbox" id="toggle-allow-clipboard" checked />
+            </label>
+            <label class="toggle-row">
+              <span>
+                <strong>Allow Desktop Automation (Clicks, Typing, Replay)</strong>
+                <small id="automation-consent-hint">OFF by default · Requires explicit consent · Ctrl+Shift+X / ESC stops anytime</small>
+              </span>
+              <input type="checkbox" id="toggle-ui-control-privacy" />
             </label>
             <label class="toggle-row">
               <span>
@@ -477,6 +548,24 @@
               </span>
               <input type="checkbox" id="toggle-sensitive-mask" checked />
             </label>
+            <div style="margin-top:6px;">
+              <label class="field-label" for="input-never-watch">Never Watch These Apps (Blocks Screen, Clipboard, Learning &amp; Automation)</label>
+              <div class="input-row">
+                <input id="input-never-watch" type="text" placeholder="e.g., chase, wireguard, quickbooks, vpn" autocomplete="off" spellcheck="false" />
+                <button id="btn-add-never-watch" class="btn-ghost" type="button">Add</button>
+              </div>
+              <div class="chip-row" style="margin-top:5px;">
+                <button id="btn-block-active-app" class="chip-btn" type="button">+ Block Current App</button>
+              </div>
+              <div id="never-watch-list" class="chip-row" style="margin-top:6px;"></div>
+            </div>
+            <div class="chip-row" style="margin-top:6px;">
+              <button id="btn-revoke-consents" class="chip-btn" type="button">Revoke Monitoring &amp; Automation Consents</button>
+              <button id="btn-refresh-audit" class="chip-btn" type="button">Refresh Audit Log</button>
+            </div>
+            <div id="audit-log-list" class="audit-log-list" aria-label="Recent security and automation audit log">
+              <div class="tiny muted">No automation or security events recorded yet.</div>
+            </div>
           </div>
 
           <div class="studio-section copilot-box">
@@ -521,6 +610,16 @@
               </div>
               <input id="slider-opacity" type="range" min="50" max="100" value="100" />
             </div>
+            <div>
+              <label class="field-label">Quick Companion Snap</label>
+              <div class="chip-row" id="snap-corner-row">
+                <button class="chip-btn" type="button" data-snap="top-left">↖ Top-Left</button>
+                <button class="chip-btn" type="button" data-snap="top-right">↗ Top-Right</button>
+                <button class="chip-btn" type="button" data-snap="bottom-left">↙ Bottom-Left</button>
+                <button class="chip-btn" type="button" data-snap="bottom-right">↘ Bottom-Right</button>
+                <button class="chip-btn" type="button" data-snap="center">Center</button>
+              </div>
+            </div>
           </div>
 
           <div class="studio-section">
@@ -560,9 +659,9 @@
             <label class="toggle-row">
               <span>
                 <strong>Smart Clipboard Action Pills</strong>
-                <small>Shows Translate / Summarize / Reply pills when you copy text</small>
+                <small>Requires explicit consent · Shows Translate / Summarize / Reply pills on copy</small>
               </span>
-              <input type="checkbox" id="toggle-smart-clipboard" checked />
+              <input type="checkbox" id="toggle-smart-clipboard" />
             </label>
             <label class="toggle-row">
               <span>
@@ -596,8 +695,15 @@
               </span>
               <input type="checkbox" id="toggle-autostart" />
             </label>
+            <label class="toggle-row">
+              <span>
+                <strong>Start Minimized in System Tray</strong>
+                <small>Boot quietly in the tray until summoned with Win+C or Ctrl+Shift+L</small>
+              </span>
+              <input type="checkbox" id="toggle-start-minimized" />
+            </label>
             <div class="hotkey-hint">
-              Shortcuts: <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>L</kbd> Show · <kbd>Space</kbd> Mic · <kbd>S</kbd> Snip · <kbd>P</kbd> Privacy
+              Shortcuts: <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>L</kbd> Show · <kbd>Space</kbd> Mic · <kbd>S</kbd> Snip · <kbd>P</kbd> Privacy · <kbd>X</kbd> Stop · <kbd>Alt</kbd>+<kbd>1–4</kbd> Modes
             </div>
           </div>
 
@@ -620,10 +726,15 @@
                 <span>Est. API Cost</span>
               </div>
             </div>
+            <div id="quota-status-line" class="tiny muted" style="margin-top:4px;">Unlimited monthly usage · 0 active days (30d)</div>
+            <div id="account-meta-line" class="tiny muted" style="margin-top:2px;">Local BYOK account · Stable updates</div>
             <div class="chip-row" style="margin-top:6px;">
               <button id="btn-export-usage-csv" class="chip-btn" type="button">Export CSV</button>
               <button id="btn-export-usage-json" class="chip-btn" type="button">Export JSON</button>
               <button id="btn-reset-license" class="chip-btn" type="button">Use Own Key (BYOK)</button>
+            </div>
+            <div class="input-row" style="margin-top:6px;">
+              <input id="license-email-input" type="email" placeholder="Account Email (optional, for license receipt)" autocomplete="off" spellcheck="false" />
             </div>
             <div class="input-row" style="margin-top:6px;">
               <input id="license-key-input" type="text" placeholder="Lavisto Pro/Team License Key (LAVISTO-PRO-...)" autocomplete="off" spellcheck="false" />
@@ -660,8 +771,15 @@
               <button id="btn-change-key" class="btn-ghost" type="button">Change Key</button>
             </div>
             <div class="key-status-row">
-              <span id="version-text" class="muted">Lavisto Desktop Agent v2.7.0</span>
+              <span id="version-text" class="muted">Lavisto Desktop Agent v2.8.0</span>
               <button id="btn-check-update" class="btn-ghost" type="button">Check Updates</button>
+            </div>
+            <div>
+              <label class="field-label" for="select-update-channel">Update Channel</label>
+              <select id="select-update-channel">
+                <option value="stable">Stable (Recommended)</option>
+                <option value="beta">Beta (Early Preview)</option>
+              </select>
             </div>
           </div>
         </div>

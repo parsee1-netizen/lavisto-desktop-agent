@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -51,39 +50,58 @@ type RecordedAction struct {
 }
 
 type LearnedWorkflow struct {
-	ID         string           `json:"id"`
-	AppName    string           `json:"appName"`
-	WindowHint string           `json:"windowHint"`
-	Title      string           `json:"title"`
-	Summary    string           `json:"summary"`
-	Steps      []string         `json:"steps"`
-	Actions    []RecordedAction `json:"actions"`
-	TimesUsed  int              `json:"timesUsed"`
-	CreatedAt  string           `json:"createdAt"`
+	ID           string           `json:"id"`
+	AppName      string           `json:"appName"`
+	WindowHint   string           `json:"windowHint"`
+	Title        string           `json:"title"`
+	Summary      string           `json:"summary"`
+	Steps        []string         `json:"steps"`
+	Actions      []RecordedAction `json:"actions"`
+	TimesUsed    int              `json:"timesUsed"`
+	SuccessCount int              `json:"successCount,omitempty"`
+	FailCount    int              `json:"failCount,omitempty"`
+	LastRunAt    string           `json:"lastRunAt,omitempty"`
+	LastOutcome  string           `json:"lastOutcome,omitempty"` // "succeeded" | "failed" | "stopped"
+	LastError    string           `json:"lastError,omitempty"`
+	CreatedAt    string           `json:"createdAt"`
 }
 
 type LearnSessionStatus struct {
-	Active       bool             `json:"active"`
-	Goal         string           `json:"goal"`
-	TargetApp    string           `json:"targetApp"`
-	StepCount    int              `json:"stepCount"`
-	RecentSteps  []RecordedAction `json:"recentSteps"`
-	Replaying    bool             `json:"replaying"`
-	ReplayStatus string           `json:"replayStatus"`
+	Active            bool             `json:"active"`
+	Goal              string           `json:"goal"`
+	TargetApp         string           `json:"targetApp"`
+	StepCount         int              `json:"stepCount"`
+	RecentSteps       []RecordedAction `json:"recentSteps"`
+	Replaying         bool             `json:"replaying"`
+	ReplayStatus      string           `json:"replayStatus"`
+	LastReplayOutcome string           `json:"lastReplayOutcome,omitempty"`
+	LastReplayError   string           `json:"lastReplayError,omitempty"`
 }
 
+const (
+	MaxWorkflowReplaySteps    = 40
+	MaxWorkflowReplayDuration = 90 * time.Second
+	MinWorkflowReplayCooldown = 3 * time.Second
+)
+
 type WorkflowStore struct {
-	mu           sync.RWMutex
-	path         string
-	workflows    []LearnedWorkflow
-	learning     bool
-	learnGoal    string
-	targetApp    string
-	recorded     []RecordedAction
-	stopLearnCh  chan struct{}
-	replaying    bool
-	replayStatus string
-	stopReplayCh chan struct{}
+	mu                sync.RWMutex
+	path              string
+	workflows         []LearnedWorkflow
+	learning          bool
+	learnGoal         string
+	targetApp         string
+	recorded          []RecordedAction
+	stopLearnCh       chan struct{}
+	replaying         bool
+	replayStatus      string
+	lastReplayOutcome string
+	lastReplayError   string
+	stopReplayCh      chan struct{}
+	replayDoneCh      chan struct{}
+	lastReplayAt      time.Time
+	recovered         bool
+	neverWatchFn      func() []string
 }
 
 func NewWorkflowStore(configDir string) *WorkflowStore {
@@ -94,11 +112,33 @@ func NewWorkflowStore(configDir string) *WorkflowStore {
 	return ws
 }
 
+func (w *WorkflowStore) SetNeverWatchProvider(fn func() []string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.neverWatchFn = fn
+}
+
+func (w *WorkflowStore) neverWatchLocked() []string {
+	if w.neverWatchFn != nil {
+		return w.neverWatchFn()
+	}
+	return nil
+}
+
+func (w *WorkflowStore) Recovered() bool {
+	if w == nil {
+		return false
+	}
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	return w.recovered
+}
+
 func (w *WorkflowStore) load() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if data, err := os.ReadFile(w.path); err == nil {
-		_ = json.Unmarshal(data, &w.workflows)
+	if recovered, err := readJSONFileWithBackup(w.path, &w.workflows); err == nil {
+		w.recovered = recovered
 	}
 }
 
@@ -107,7 +147,7 @@ func (w *WorkflowStore) saveLocked() {
 		w.workflows = w.workflows[len(w.workflows)-50:]
 	}
 	if data, err := json.MarshalIndent(w.workflows, "", "  "); err == nil {
-		_ = os.WriteFile(w.path, data, 0o600)
+		_ = writeFileAtomicWithBackup(w.path, data, 0o600)
 	}
 }
 
@@ -172,6 +212,70 @@ func (w *WorkflowStore) Delete(id string) bool {
 	return false
 }
 
+// UpdateMetadata safely renames or annotates an existing saved workflow without re-recording it.
+func (w *WorkflowStore) UpdateMetadata(id, title, summary string) (LearnedWorkflow, bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for i := range w.workflows {
+		if w.workflows[i].ID == id {
+			if t := sanitizeAuditText(title, 100); t != "" {
+				w.workflows[i].Title = t
+			}
+			if s := sanitizeAuditText(summary, 280); s != "" {
+				w.workflows[i].Summary = s
+			}
+			w.saveLocked()
+			return w.workflows[i], true
+		}
+	}
+	return LearnedWorkflow{}, false
+}
+
+// CompactRecordedActions removes sensitive/blocked steps, drops dangerous shortcuts,
+// collapses duplicate consecutive window switches, clamps click coordinates to [0,1],
+// and re-indexes remaining actions so saved workflows replay cleanly.
+func CompactRecordedActions(actions []RecordedAction) []RecordedAction {
+	out := make([]RecordedAction, 0, len(actions))
+	for _, a := range actions {
+		if blocked, _ := IsBlockedAutomationApp(a.AppName, a.WindowTitle); blocked {
+			continue
+		}
+		switch a.Kind {
+		case "click", "double_click", "right_click":
+			if a.RelX < 0 {
+				a.RelX = 0
+			} else if a.RelX > 1 {
+				a.RelX = 1
+			}
+			if a.RelY < 0 {
+				a.RelY = 0
+			} else if a.RelY > 1 {
+				a.RelY = 1
+			}
+		case "hotkey":
+			a.Shortcut = strings.TrimSpace(a.Shortcut)
+			if a.Shortcut == "" || IsDangerousShortcut(a.Shortcut) {
+				continue
+			}
+		case "window_switch":
+			if len(out) > 0 {
+				prev := out[len(out)-1]
+				if prev.Kind == "window_switch" && strings.EqualFold(prev.AppName, a.AppName) && strings.EqualFold(prev.WindowTitle, a.WindowTitle) {
+					continue
+				}
+			}
+		default:
+			continue
+		}
+		a.Index = len(out) + 1
+		out = append(out, a)
+		if len(out) >= MaxWorkflowReplaySteps {
+			break
+		}
+	}
+	return out
+}
+
 func (w *WorkflowStore) Status() LearnSessionStatus {
 	w.mu.RLock()
 	defer w.mu.RUnlock()
@@ -182,13 +286,15 @@ func (w *WorkflowStore) Status() LearnSessionStatus {
 	cp := make([]RecordedAction, len(recent))
 	copy(cp, recent)
 	return LearnSessionStatus{
-		Active:       w.learning,
-		Goal:         w.learnGoal,
-		TargetApp:    w.targetApp,
-		StepCount:    len(w.recorded),
-		RecentSteps:  cp,
-		Replaying:    w.replaying,
-		ReplayStatus: w.replayStatus,
+		Active:            w.learning,
+		Goal:              w.learnGoal,
+		TargetApp:         w.targetApp,
+		StepCount:         len(w.recorded),
+		RecentSteps:       cp,
+		Replaying:         w.replaying,
+		ReplayStatus:      w.replayStatus,
+		LastReplayOutcome: w.lastReplayOutcome,
+		LastReplayError:   w.lastReplayError,
 	}
 }
 
@@ -207,6 +313,16 @@ func (w *WorkflowStore) StartLearning(goal string, host DesktopHost) LearnSessio
 
 	if host != nil {
 		go host.WatchUserSteps(stopCh, func(act RecordedAction) {
+			w.mu.RLock()
+			neverWatch := w.neverWatchLocked()
+			w.mu.RUnlock()
+			// Privacy & safety filter: never record steps or screenshots from user Never-Watch apps, password managers, banking apps, or command shells.
+			if blocked, _ := IsBlockedAutomationAppWithCustom(act.AppName, act.WindowTitle, neverWatch); blocked {
+				return
+			}
+			if act.Kind == "hotkey" && IsDangerousShortcut(act.Shortcut) {
+				return
+			}
 			w.mu.Lock()
 			defer w.mu.Unlock()
 			if !w.learning {
@@ -244,11 +360,12 @@ func (w *WorkflowStore) StopAndDistill(titleOverride, apiKey string, httpClient 
 	w.learning = false
 	goal := w.learnGoal
 	targetApp := w.targetApp
-	actions := make([]RecordedAction, len(w.recorded))
-	copy(actions, w.recorded)
+	rawActions := make([]RecordedAction, len(w.recorded))
+	copy(rawActions, w.recorded)
 	w.recorded = nil
 	w.mu.Unlock()
 
+	actions := CompactRecordedActions(rawActions)
 	if len(actions) == 0 {
 		return LearnedWorkflow{}, fmt.Errorf("no steps were recorded yet — open an app and click through a few steps while Follow-Me Learning is active")
 	}
@@ -410,6 +527,43 @@ func distillWithGeminiHelium(apiKey string, client *http.Client, appName, goal s
 	return out, nil
 }
 
+// ValidateWorkflowForReplay enforces safe workflow execution limits before
+// starting any automated replay: step cap, valid action kinds, normalized
+// coordinate bounds, dangerous-shortcut rejection, and sensitive/shell app blocking.
+func ValidateWorkflowForReplay(wf LearnedWorkflow) error {
+	if len(wf.Actions) == 0 {
+		return fmt.Errorf("workflow has no recorded actions to replay")
+	}
+	if len(wf.Actions) > MaxWorkflowReplaySteps {
+		return fmt.Errorf("workflow has %d actions, exceeding the safe replay limit of %d steps", len(wf.Actions), MaxWorkflowReplaySteps)
+	}
+	if blocked, label := IsBlockedAutomationApp(wf.AppName, wf.WindowHint); blocked {
+		return fmt.Errorf("automated workflow replay is blocked for sensitive or system app (%s)", label)
+	}
+	for i, act := range wf.Actions {
+		if blocked, label := IsBlockedAutomationApp(act.AppName, act.WindowTitle); blocked {
+			return fmt.Errorf("step %d targets blocked sensitive or system app (%s)", i+1, label)
+		}
+		switch act.Kind {
+		case "click", "double_click", "right_click":
+			if act.RelX < 0 || act.RelX > 1 || act.RelY < 0 || act.RelY > 1 {
+				return fmt.Errorf("step %d has out-of-bounds click coordinates", i+1)
+			}
+		case "hotkey":
+			if strings.TrimSpace(act.Shortcut) == "" {
+				return fmt.Errorf("step %d has an empty shortcut", i+1)
+			}
+			if IsDangerousShortcut(act.Shortcut) {
+				return fmt.Errorf("step %d contains blocked destructive/system shortcut (%s)", i+1, act.Shortcut)
+			}
+		case "window_switch":
+		default:
+			return fmt.Errorf("step %d has unsupported action kind %q", i+1, act.Kind)
+		}
+	}
+	return nil
+}
+
 func (w *WorkflowStore) StartReplay(id string, host DesktopHost) error {
 	wf, ok := w.GetByID(id)
 	if !ok {
@@ -418,18 +572,52 @@ func (w *WorkflowStore) StartReplay(id string, host DesktopHost) error {
 	if host == nil {
 		return fmt.Errorf("desktop host unavailable")
 	}
+	if err := ValidateWorkflowForReplay(wf); err != nil {
+		return err
+	}
 
 	w.mu.Lock()
-	if w.replaying && w.stopReplayCh != nil {
+	if !w.replaying && !w.lastReplayAt.IsZero() && time.Since(w.lastReplayAt) < MinWorkflowReplayCooldown {
+		w.mu.Unlock()
+		return fmt.Errorf("please wait a few seconds before starting another workflow replay")
+	}
+	var prevDone chan struct{}
+	if w.replaying {
+		if w.stopReplayCh != nil {
+			close(w.stopReplayCh)
+			w.stopReplayCh = nil
+		}
+		prevDone = w.replayDoneCh
+	}
+	w.mu.Unlock()
+
+	// Wait briefly for any previous replay goroutine to exit before starting a new one
+	// so two replays never overlap or race on desktop input.
+	if prevDone != nil {
+		select {
+		case <-prevDone:
+		case <-time.After(600 * time.Millisecond):
+		}
+	}
+
+	w.mu.Lock()
+	// Close any channel created during an interleaved call before replacing it.
+	if w.stopReplayCh != nil {
 		close(w.stopReplayCh)
 	}
 	w.replaying = true
-	w.replayStatus = fmt.Sprintf("Replaying '%s' (press ESC to stop)...", wf.Title)
+	w.lastReplayAt = time.Now()
+	w.lastReplayOutcome = "running"
+	w.lastReplayError = ""
+	w.replayStatus = fmt.Sprintf("Replaying '%s' (%d steps — Ctrl+Shift+X / ESC to stop)...", wf.Title, len(wf.Actions))
 	stopCh := make(chan struct{})
+	doneCh := make(chan struct{})
 	w.stopReplayCh = stopCh
+	w.replayDoneCh = doneCh
 	for i := range w.workflows {
 		if w.workflows[i].ID == id {
 			w.workflows[i].TimesUsed++
+			w.workflows[i].LastRunAt = time.Now().Format("Jan 2, 15:04")
 			w.saveLocked()
 			break
 		}
@@ -437,20 +625,75 @@ func (w *WorkflowStore) StartReplay(id string, host DesktopHost) error {
 	w.mu.Unlock()
 
 	go func() {
-		defer func() {
+		defer close(doneCh)
+		// Hard wall-clock deadline scoped strictly to THIS replay's stopCh so
+		// an expiring timer can never cancel a subsequent replay.
+		timer := time.AfterFunc(MaxWorkflowReplayDuration, func() {
+			w.stopReplayFor(stopCh)
+		})
+		defer timer.Stop()
+
+		replayErr := host.ReplayWorkflowActions(wf, stopCh, func(msg string) {
 			w.mu.Lock()
-			w.replaying = false
-			w.replayStatus = ""
-			w.stopReplayCh = nil
-			w.mu.Unlock()
-		}()
-		_ = host.ReplayWorkflowActions(wf, stopCh, func(msg string) {
-			w.mu.Lock()
-			w.replayStatus = msg
+			if w.stopReplayCh == stopCh {
+				w.replayStatus = msg
+			}
 			w.mu.Unlock()
 		})
+
+		stopped := false
+		select {
+		case <-stopCh:
+			stopped = true
+		default:
+		}
+
+		outcome := "succeeded"
+		errMsg := ""
+		if stopped {
+			outcome = "stopped"
+		} else if replayErr != nil {
+			outcome = "failed"
+			errMsg = sanitizeAuditText(replayErr.Error(), 160)
+		}
+
+		w.mu.Lock()
+		for i := range w.workflows {
+			if w.workflows[i].ID == id {
+				w.workflows[i].LastOutcome = outcome
+				w.workflows[i].LastError = errMsg
+				if outcome == "succeeded" {
+					w.workflows[i].SuccessCount++
+				} else if outcome == "failed" {
+					w.workflows[i].FailCount++
+				}
+				w.saveLocked()
+				break
+			}
+		}
+		if w.stopReplayCh == stopCh {
+			w.replaying = false
+			w.replayStatus = ""
+			w.lastReplayOutcome = outcome
+			w.lastReplayError = errMsg
+			w.stopReplayCh = nil
+			w.replayDoneCh = nil
+		}
+		w.mu.Unlock()
 	}()
 	return nil
+}
+
+func (w *WorkflowStore) stopReplayFor(targetCh chan struct{}) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.stopReplayCh != nil && w.stopReplayCh == targetCh {
+		close(w.stopReplayCh)
+		w.stopReplayCh = nil
+		w.replaying = false
+		w.replayStatus = ""
+		w.lastReplayOutcome = "stopped"
+	}
 }
 
 func (w *WorkflowStore) StopReplay() {
@@ -462,6 +705,19 @@ func (w *WorkflowStore) StopReplay() {
 	}
 	w.replaying = false
 	w.replayStatus = ""
+	w.lastReplayOutcome = "stopped"
+}
+
+// CancelLearning immediately stops any active Follow-Me step recording without persisting.
+func (w *WorkflowStore) CancelLearning() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.stopLearnCh != nil {
+		close(w.stopLearnCh)
+		w.stopLearnCh = nil
+	}
+	w.learning = false
+	w.recorded = nil
 }
 
 func (w *WorkflowStore) FormatWorkflowsForPrompt() string {
@@ -620,10 +876,10 @@ func GenerateCanvasGuideWithGeminiHelium(apiKey string, client *http.Client, scr
 }
 
 type AnalyzedFileResult struct {
-	Filename   string   `json:"filename"`
-	Summary    string   `json:"summary"`
-	KeyPoints  []string `json:"keyPoints"`
-	Context    string   `json:"context"`
+	Filename  string   `json:"filename"`
+	Summary   string   `json:"summary"`
+	KeyPoints []string `json:"keyPoints"`
+	Context   string   `json:"context"`
 }
 
 // AnalyzeDroppedFileWithGemini reads a dropped PDF, image, or text/code document
@@ -723,5 +979,3 @@ func AnalyzeDroppedFileWithGemini(apiKey string, client *http.Client, filename, 
 	out.Filename = filename
 	return out, nil
 }
-
-

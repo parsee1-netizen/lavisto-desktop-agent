@@ -6,7 +6,7 @@
 .EXAMPLE
   $env:SIGN_PFX_PATH="C:\certs\lavisto-ev.pfx"
   $env:SIGN_PFX_PASSWORD="..."
-  .\scripts\sign-release.ps1 -Version "2.7.0"
+  .\scripts\sign-release.ps1 -Version "2.8.0"
 #>
 param(
   [Parameter(Mandatory = $true)][string]$Version,
@@ -38,11 +38,16 @@ if ($pfxPath -and (Test-Path $pfxPath) -and $signtool) {
   Write-Warning "SIGN_PFX_PATH or signtool.exe not found — skipping Authenticode signing and generating SHA-256 checksums only."
 }
 
-# Generate SHA256SUMS.txt
+# Generate SHA256SUMS.txt in canonical order (MSI, EXE, binary)
+$hashFiles = @(
+  (Join-Path $DistDir "Lavisto-Agent-Setup.msi"),
+  (Join-Path $DistDir "Lavisto-Agent-Setup.exe"),
+  (Join-Path $DistDir "LavistoAgent.exe")
+)
 $sums = @()
 $msiHash = ""
 $exeHash = ""
-foreach ($f in $filesToSign) {
+foreach ($f in $hashFiles) {
   if (Test-Path $f) {
     $hash = (Get-FileHash -Path $f -Algorithm SHA256).Hash.ToLower()
     $name = Split-Path $f -Leaf

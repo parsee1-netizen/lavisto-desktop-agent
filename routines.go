@@ -20,23 +20,26 @@ import (
 // 1. Desktop Routines / 1-Command Macros (Paint Mode, Work Mode, Chill Mode)
 // =========================================================================
 type DesktopRoutine struct {
-	ID              string   `json:"id"`
-	Name            string   `json:"name"`
-	Description     string   `json:"description"`
-	OpenApps        []string `json:"openApps,omitempty"`
-	WindowMode      string   `json:"windowMode,omitempty"`  // "" | "mini" | "floating" | "docked" | "studio"
-	Theme           string   `json:"theme,omitempty"`       // "" | "dark_mode" | "light_mode"
-	ScreenWatch     bool     `json:"screenWatch,omitempty"` // turn on continuous screen watch
-	FocusMinutes    int      `json:"focusMinutes,omitempty"`
-	MediaAction     string   `json:"mediaAction,omitempty"` // "" | "play_pause"
-	PromptCue       string   `json:"promptCue,omitempty"`   // optional voice cue sent to live session
-	Builtin         bool     `json:"builtin,omitempty"`
+	ID           string   `json:"id"`
+	Name         string   `json:"name"`
+	Description  string   `json:"description"`
+	OpenApps     []string `json:"openApps,omitempty"`
+	WindowMode   string   `json:"windowMode,omitempty"`  // "" | "mini" | "floating" | "docked" | "studio"
+	Theme        string   `json:"theme,omitempty"`       // "" | "dark_mode" | "light_mode"
+	ScreenWatch  bool     `json:"screenWatch,omitempty"` // turn on continuous screen watch
+	FocusMinutes int      `json:"focusMinutes,omitempty"`
+	MediaAction  string   `json:"mediaAction,omitempty"` // "" | "play_pause"
+	PromptCue    string   `json:"promptCue,omitempty"`   // optional voice cue sent to live session
+	Builtin      bool     `json:"builtin,omitempty"`
+	RunCount     int      `json:"runCount,omitempty"`
+	LastRunAt    string   `json:"lastRunAt,omitempty"`
 }
 
 type RoutineStore struct {
-	mu       sync.RWMutex
-	path     string
-	routines []DesktopRoutine
+	mu        sync.RWMutex
+	path      string
+	routines  []DesktopRoutine
+	recovered bool
 }
 
 func defaultRoutines() []DesktopRoutine {
@@ -83,22 +86,37 @@ func NewRoutineStore(configDir string) *RoutineStore {
 	return rs
 }
 
+func (r *RoutineStore) Recovered() bool {
+	if r == nil {
+		return false
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.recovered
+}
+
 func (r *RoutineStore) load() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	data, err := os.ReadFile(r.path)
+	var loaded []DesktopRoutine
+	recovered, err := readJSONFileWithBackup(r.path, &loaded)
 	if err != nil {
 		return
 	}
-	var loaded []DesktopRoutine
-	if json.Unmarshal(data, &loaded) == nil && len(loaded) > 0 {
+	if len(loaded) > 0 {
 		r.routines = loaded
+		r.recovered = recovered
 	}
 }
 
+const (
+	MaxRoutineApps         = 5
+	MaxRoutineFocusMinutes = 240
+)
+
 func (r *RoutineStore) saveLocked() {
 	if data, err := json.MarshalIndent(r.routines, "", "  "); err == nil {
-		_ = os.WriteFile(r.path, data, 0o600)
+		_ = writeFileAtomicWithBackup(r.path, data, 0o600)
 	}
 }
 
@@ -112,6 +130,9 @@ func (r *RoutineStore) List() []DesktopRoutine {
 
 func (r *RoutineStore) Find(query string) (DesktopRoutine, bool) {
 	q := strings.ToLower(strings.TrimSpace(query))
+	if q == "" {
+		return DesktopRoutine{}, false
+	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	for _, rt := range r.routines {
@@ -127,6 +148,19 @@ func (r *RoutineStore) Find(query string) (DesktopRoutine, bool) {
 	return DesktopRoutine{}, false
 }
 
+func (r *RoutineStore) RecordRun(id string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i := range r.routines {
+		if r.routines[i].ID == id {
+			r.routines[i].RunCount++
+			r.routines[i].LastRunAt = time.Now().Format("Jan 2, 15:04")
+			r.saveLocked()
+			return
+		}
+	}
+}
+
 func (r *RoutineStore) Add(rt DesktopRoutine) DesktopRoutine {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -134,9 +168,56 @@ func (r *RoutineStore) Add(rt DesktopRoutine) DesktopRoutine {
 	if rt.Name == "" {
 		rt.Name = "My Routine"
 	}
+	if len(rt.Name) > 80 {
+		rt.Name = rt.Name[:80]
+	}
 	if rt.ID == "" {
 		rt.ID = fmt.Sprintf("rt_%d", time.Now().UnixNano())
 	}
+
+	// Sanitize & bound routine launch targets to prevent command injection or resource abuse.
+	var safeApps []string
+	for _, rawApp := range rt.OpenApps {
+		if len(safeApps) >= MaxRoutineApps {
+			break
+		}
+		app := strings.TrimSpace(rawApp)
+		if app == "" || ContainsShellMetachars(app) {
+			continue
+		}
+		low := strings.ToLower(app)
+		stem := strings.TrimSuffix(low, ".exe")
+		if blockedLaunchExecutables[low] || blockedLaunchExecutables[stem] {
+			continue
+		}
+		safeApps = append(safeApps, app)
+	}
+	rt.OpenApps = safeApps
+
+	switch rt.WindowMode {
+	case "", "mini", "floating", "docked", "studio":
+	default:
+		rt.WindowMode = ""
+	}
+	switch rt.Theme {
+	case "", "dark_mode", "light_mode":
+	default:
+		rt.Theme = ""
+	}
+	if rt.MediaAction != "" {
+		if norm, err := ValidateMediaControlAction(rt.MediaAction); err == nil {
+			rt.MediaAction = norm
+		} else {
+			rt.MediaAction = ""
+		}
+	}
+	if rt.FocusMinutes < 0 {
+		rt.FocusMinutes = 0
+	}
+	if rt.FocusMinutes > MaxRoutineFocusMinutes {
+		rt.FocusMinutes = MaxRoutineFocusMinutes
+	}
+
 	if rt.Description == "" {
 		var parts []string
 		if len(rt.OpenApps) > 0 {
@@ -203,7 +284,7 @@ func safeUserRoots() []struct{ label, path string } {
 
 func IsSafeUserFilePath(p string) bool {
 	trimmed := strings.TrimSpace(p)
-	if trimmed == "" || strings.ContainsRune(trimmed, 0) {
+	if HasUnsafeWindowsPathSyntax(trimmed) {
 		return false
 	}
 	abs, err := filepath.Abs(filepath.Clean(trimmed))
@@ -220,6 +301,7 @@ func IsSafeUserFilePath(p string) bool {
 
 	inRoot := false
 	isExactRoot := false
+	matchedRoot := ""
 	lowResolved := strings.ToLower(resolved)
 	for _, root := range safeUserRoots() {
 		rootAbs, err := filepath.Abs(filepath.Clean(root.path))
@@ -234,10 +316,12 @@ func IsSafeUserFilePath(p string) bool {
 		if lowResolved == lowRoot {
 			inRoot = true
 			isExactRoot = true
+			matchedRoot = rootEval
 			break
 		}
 		if strings.HasPrefix(lowResolved, lowRoot+string(os.PathSeparator)) {
 			inRoot = true
+			matchedRoot = rootEval
 			break
 		}
 	}
@@ -247,21 +331,61 @@ func IsSafeUserFilePath(p string) bool {
 	if isExactRoot {
 		return true
 	}
-	// Allow opening safe subdirectories (e.g., Documents/Lavisto Notes), but reject blocked files/executables/secrets.
+
+	// Reject any sensitive or hidden subfolder inside allowed user roots (e.g. Documents/.ssh, Desktop/Passwords, .git).
+	if rel, err := filepath.Rel(matchedRoot, resolved); err != nil || HasSensitivePathSegment(rel) {
+		return false
+	}
+	// Allow opening safe non-sensitive subdirectories (e.g., Documents/Lavisto Notes),
+	// and reject blocked files/executables/secrets.
 	if info, err := os.Stat(resolved); err == nil && info.IsDir() {
 		return true
 	}
 	return !IsBlockedFilename(resolved)
 }
 
+func scoreLocalFileMatch(fnameLow, pathLow string, tokens []string) (int, bool) {
+	if len(tokens) == 0 {
+		return 1, true
+	}
+	fullQuery := strings.Join(tokens, " ")
+	score := 0
+	for _, tok := range tokens {
+		inName := strings.Contains(fnameLow, tok)
+		inPath := strings.Contains(pathLow, tok)
+		if !inName && !inPath {
+			return 0, false
+		}
+		if inName {
+			score += 10
+		} else {
+			score += 4
+		}
+	}
+	stem := strings.TrimSuffix(fnameLow, filepath.Ext(fnameLow))
+	if stem == fullQuery || fnameLow == fullQuery {
+		score += 30
+	} else if strings.HasPrefix(fnameLow, fullQuery) {
+		score += 15
+	} else if strings.Contains(fnameLow, fullQuery) {
+		score += 8
+	}
+	return score, true
+}
+
 func SearchLocalFiles(query, extFilter string) []LocalFileMatch {
 	q := strings.ToLower(strings.TrimSpace(query))
+	tokens := strings.Fields(q)
 	ext := strings.ToLower(strings.TrimSpace(extFilter))
 	if ext != "" && !strings.HasPrefix(ext, ".") {
 		ext = "." + ext
 	}
 
-	var matches []LocalFileMatch
+	type scoredMatch struct {
+		match LocalFileMatch
+		score int
+	}
+	var scored []scoredMatch
 	scanned := 0
 	const maxScan = 4000
 
@@ -285,7 +409,7 @@ func SearchLocalFiles(query, extFilter string) []LocalFileMatch {
 			depth := strings.Count(filepath.Clean(p), string(os.PathSeparator)) - baseDepth
 			if d.IsDir() {
 				name := strings.ToLower(d.Name())
-				if depth > 3 || strings.HasPrefix(name, ".") || name == "node_modules" || name == ".git" {
+				if depth > 0 && (depth > 3 || strings.HasPrefix(name, ".") || name == "node_modules" || name == ".git" || HasSensitivePathSegment(name)) {
 					return filepath.SkipDir
 				}
 				return nil
@@ -298,29 +422,40 @@ func SearchLocalFiles(query, extFilter string) []LocalFileMatch {
 			if ext != "" && fext != ext {
 				return nil
 			}
-			if q != "" && !strings.Contains(strings.ToLower(fname), q) && !strings.Contains(strings.ToLower(p), q) {
+			sc, ok := scoreLocalFileMatch(strings.ToLower(fname), strings.ToLower(p), tokens)
+			if !ok {
 				return nil
 			}
 			info, err := d.Info()
 			if err != nil {
 				return nil
 			}
-			matches = append(matches, LocalFileMatch{
-				Name:       fname,
-				Path:       p,
-				Folder:     root.label,
-				Ext:        strings.TrimPrefix(fext, "."),
-				SizeKB:     (info.Size() + 1023) / 1024,
-				ModifiedAt: info.ModTime().Format("Jan 2, 2006 15:04"),
-				modUnix:    info.ModTime().Unix(),
+			scored = append(scored, scoredMatch{
+				score: sc,
+				match: LocalFileMatch{
+					Name:       fname,
+					Path:       p,
+					Folder:     root.label,
+					Ext:        strings.TrimPrefix(fext, "."),
+					SizeKB:     (info.Size() + 1023) / 1024,
+					ModifiedAt: info.ModTime().Format("Jan 2, 2006 15:04"),
+					modUnix:    info.ModTime().Unix(),
+				},
 			})
 			return nil
 		})
 	}
 
-	sort.Slice(matches, func(i, j int) bool { return matches[i].modUnix > matches[j].modUnix })
-	if len(matches) > 15 {
-		matches = matches[:15]
+	sort.Slice(scored, func(i, j int) bool {
+		if scored[i].score != scored[j].score {
+			return scored[i].score > scored[j].score
+		}
+		return scored[i].match.modUnix > scored[j].match.modUnix
+	})
+	limit := min(15, len(scored))
+	matches := make([]LocalFileMatch, 0, limit)
+	for i := 0; i < limit; i++ {
+		matches = append(matches, scored[i].match)
 	}
 	return matches
 }
@@ -398,7 +533,7 @@ func GenerateReferenceImageWithGemini(apiKey string, client *http.Client, prompt
 							fname := fmt.Sprintf("%s_%s%s", ts, slug, ext)
 							fullPath := filepath.Join(artDir, fname)
 							if decoded, decErr := base64.StdEncoding.DecodeString(c.Data); decErr == nil {
-								_ = os.WriteFile(fullPath, decoded, 0o644)
+								_ = writeFileAtomic(fullPath, decoded, 0o644)
 							}
 							return GeneratedArtResult{
 								Prompt:   p,
@@ -467,7 +602,7 @@ func GenerateReferenceImageWithGemini(apiKey string, client *http.Client, prompt
 	}
 	fname := fmt.Sprintf("%s_%s.svg", ts, slug)
 	fullPath := filepath.Join(artDir, fname)
-	_ = os.WriteFile(fullPath, []byte(svg), 0o644)
+	_ = writeFileAtomic(fullPath, []byte(svg), 0o644)
 	b64 := base64.StdEncoding.EncodeToString([]byte(svg))
 	return GeneratedArtResult{
 		Prompt:   p,

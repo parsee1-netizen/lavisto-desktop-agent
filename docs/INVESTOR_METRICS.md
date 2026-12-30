@@ -32,17 +32,18 @@ Lavisto ships with built-in local usage & AI reliability telemetry (`usage.json`
 - **Total Blended COGS**: **~\$5.28 / active Pro user / month**
 - **Target Gross Margin (Pro @ \$19/mo)**: **~72.2%** (expanding to **~80%+** with prompt caching & dynamic FPS throttling during idle frames)
 
-## 4. Production Readiness & Risk Mitigation Scorecard (v2.7.0)
+## 4. Production Readiness & Risk Mitigation Scorecard (v2.8.0)
 | Area | Status | Evidence |
 | :--- | :--- | :--- |
-| **Local API Security (CSRF / Token / DNS Rebinding)** | Complete | `security.go` + `TestLocalAPISecurityMiddleware` |
-| **Encrypted Secret Vault (Zero Plaintext Fallback)** | Complete | Windows DPAPI + AES-256-GCM + `TestNoPlaintextAPIKeyFallbackAndMigration` |
-| **Hardware Privacy Kill-Switch & Sensitive Masking** | Complete | `Ctrl+Shift+P` LED-off camera release + 1Password/Banking auto-mask |
-| **File Upload & Local File Sandbox** | Complete | Symlink resolution + magic-byte checks + `TestFileUploadValidationAndLocalFileSandbox` |
-| **Signed Installers & SHA-256 Verified Updates** | Ready for Cert | Native `.msi`, SHA-256 verifier, `scripts/sign-release.ps1`, GitHub Actions CI |
-| **AI Reliability (Retries, Circuit Breaker, Telemetry)** | Complete | `ai_reliability.go` + `TestAIReliabilityRetryCircuitBreakerAndJSONParser` |
-| **Usage Tracking & Subscription Licensing** | Complete | `usage.go`, Studio dashboard, CSV/JSON export, HMAC license activation |
-| **Automated Test Coverage** | Complete | `go test -v -race ./...` (7 suites covering P0–P2) |
+| **Local API Security (CSRF / Token / DNS Rebinding)** | Complete | `security.go` + `TestLocalAPISecurityMiddleware` + `security_test.go` |
+| **Encrypted Secret Vault (Zero Plaintext Fallback)** | Complete | Windows DPAPI (`dpapi_windows.go`), fail-secure non-Windows (`dpapi_linux.go`), atomic writes & migration tests |
+| **Hardware Privacy Kill-Switch, Consent & Emergency Stop** | Complete | `Ctrl+Shift+P` LED-off camera release, `Ctrl+Shift+X` Emergency Stop, `428` confirmation gates, `audit.json` |
+| **File Upload & Local File Sandbox** | Complete | Real JPEG/PNG/WebP decode+re-encode, decompression caps, symlink resolution & denylist |
+| **Signed Installers & Mandatory SHA-256 Verified Updates** | Ready for Cert | Native `.msi` + `.exe`, mandatory SHA-256 verifier, `scripts/build-release.sh`, `scripts/sign-release.ps1`, CI |
+| **AI Intelligence, Continuity & Circuit Breaker** | Complete | `ai_reliability.go`, `memory.go` (`conversation.json`), proactive session renewal (`ai_intelligence_test.go`) |
+| **Desktop, Voice/Vision & Workflow Reliability** | Complete | `window_layout.go`, `voice_vision.go`, privacy-filtered Follow-Me learning & replay tracking |
+| **Commercial Accounts, Quotas & Local Analytics** | Complete | `usage.go`, `/api/account`, constant-time HMAC keys with expiry, `402` monthly quota caps, CSV/JSON export (`commercial_test.go`) |
+| **Automated Test Coverage & Vulnerability Audit** | Complete | `go test -count=1 -race ./...` (37 suites, 0 races), Go `1.26.12`, 0 `govulncheck` / `npm audit` findings |
 
 ## 5. Exporting Live Telemetry for Board & Investor Decks
 From inside Lavisto (**Studio → Desktop → Usage, AI Reliability & Plan**):
