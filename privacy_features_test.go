@@ -441,3 +441,89 @@ func TestFeaturesWhatWasSentPanelAndPaintLessonRecaps(t *testing.T) {
 		t.Fatalf("DELETE /api/lessons failed: %d", delRR.Code)
 	}
 }
+
+func TestAudit4CallbackLeakFailClosedRedactionSnipAndTitleMasking(t *testing.T) {
+	// 1. Static check: platform_windows.go must NEVER call syscall.NewCallback inside ListVisibleWindows or focusAppWindow directly (must use sync.Once)
+	winRaw, err := os.ReadFile("platform_windows.go")
+	if err != nil {
+		t.Fatalf("failed reading platform_windows.go: %v", err)
+	}
+	winSrc := string(winRaw)
+	for _, fnName := range []string{"func (h *WindowsHost) ListVisibleWindows()", "func (h *WindowsHost) focusAppWindow("} {
+		idx := strings.Index(winSrc, fnName)
+		if idx < 0 {
+			t.Fatalf("missing %s in platform_windows.go", fnName)
+		}
+		block := winSrc[idx:min(len(winSrc), idx+600)]
+		if !strings.Contains(block, "Once.Do(") {
+			t.Fatalf("CRITICAL: %s must initialize syscall.NewCallback via sync.Once to avoid exhausting Windows callback table", fnName)
+		}
+	}
+
+	// 2. Fail-closed redaction: if a private window is visible and JPEG decoding/redaction fails,
+	//    GET /api/desktop/screenshot MUST FAIL (500) and NEVER return the raw unblurred bytes!
+	corruptB64 := base64.StdEncoding.EncodeToString([]byte("NOT_A_VALID_JPEG_PAYLOAD_RAW_SECRET"))
+	host := &privacyAwareMockHost{
+		mockDesktopHost: mockDesktopHost{
+			activeApp:    "notepad",
+			activeWindow: "Notes - Notepad",
+			shotB64:      corruptB64,
+		},
+		visibleWindows: []VisibleWindowInfo{
+			{
+				AppName: "1Password",
+				Title:   "1Password — Vault",
+				Bounds:  ScreenBounds{Left: 960, Top: 0, Width: 960, Height: 1080},
+			},
+		},
+	}
+	srv, handler, _ := newSpyTestServer(t, host)
+	tok := srv.SessionToken()
+
+	failShot := doAuthReq(handler, http.MethodGet, "/api/desktop/screenshot", tok, nil)
+	if failShot.Code == http.StatusOK || strings.Contains(failShot.Body.String(), corruptB64) {
+		t.Fatalf("CRITICAL: unblurred screenshot leaked when redaction failed: code=%d body=%s", failShot.Code, failShot.Body.String())
+	}
+
+	// 3. Never-Watch window titles & app names MUST be masked in BOTH /api/desktop/active-window and /api/desktop/status!
+	_ = doAuthReq(handler, http.MethodPost, "/api/privacy", tok, map[string]any{
+		"neverWatchApps": []string{"MySecretBank"},
+	})
+	host.activeApp = "MySecretBank"
+	host.activeWindow = "MySecretBank — Account #987654321 ($500,000)"
+
+	awRR := doAuthReq(handler, http.MethodGet, "/api/desktop/active-window", tok, nil)
+	if awRR.Code != http.StatusOK || strings.Contains(awRR.Body.String(), "987654321") || strings.Contains(awRR.Body.String(), "MySecretBank") {
+		t.Fatalf("CRITICAL: /api/desktop/active-window leaked Never-Watch title: %s", awRR.Body.String())
+	}
+	stRR := doAuthReq(handler, http.MethodGet, "/api/desktop/status", tok, nil)
+	var stResp struct {
+		ActiveWindow    string `json:"activeWindow"`
+		ActiveApp       string `json:"activeApp"`
+		SensitiveActive bool   `json:"sensitiveActive"`
+	}
+	_ = json.Unmarshal(stRR.Body.Bytes(), &stResp)
+	if !stResp.SensitiveActive || stResp.ActiveWindow != "[Private Window]" || stResp.ActiveApp != "Private App" || strings.Contains(stRR.Body.String(), "987654321") {
+		t.Fatalf("CRITICAL: /api/desktop/status leaked Never-Watch window title/app: %+v raw=%s", stResp, stRR.Body.String())
+	}
+
+	// 4. Snip-to-Ask refuses unverified non-JPEG snip if a Never-Watch window is visible on screen
+	host.activeApp = "notepad"
+	host.activeWindow = "Notes - Notepad"
+	host.visibleWindows = []VisibleWindowInfo{
+		{
+			AppName: "MySecretBank",
+			Title:   "MySecretBank — Checking",
+			Bounds:  ScreenBounds{Left: 960, Top: 0, Width: 960, Height: 1080},
+		},
+	}
+	badSnip := doAuthReq(handler, http.MethodPost, "/api/desktop/snip-region", tok, nil)
+	if badSnip.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 when snip cannot verify Never-Watch redaction, got %d: %s", badSnip.Code, badSnip.Body.String())
+	}
+	// Static check: CaptureScreenRegionInteractive in platform_windows.go must call RedactSensitiveRegionsInJPEG
+	snipIdx := strings.Index(winSrc, "func (h *WindowsHost) CaptureScreenRegionInteractive()")
+	if snipIdx < 0 || !strings.Contains(winSrc[snipIdx:min(len(winSrc), snipIdx+4500)], "RedactSensitiveRegionsInJPEG(") {
+		t.Fatal("CaptureScreenRegionInteractive must redact visible Never-Watch and sensitive windows")
+	}
+}

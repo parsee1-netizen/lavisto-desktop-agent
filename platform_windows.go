@@ -1647,57 +1647,75 @@ func (h *WindowsHost) SyncWebViewPermissions(cfg AppConfig) {
 	h.chromium.SetPermission(edge.CoreWebView2PermissionKindNotifications, edge.CoreWebView2PermissionStateAllow)
 }
 
-func (h *WindowsHost) ListVisibleWindows() []VisibleWindowInfo {
-	var out []VisibleWindowInfo
+var (
+	enumVisibleOnce sync.Once
+	enumVisibleCB   uintptr
+	enumVisibleMu   sync.Mutex
+	enumVisibleSelf uintptr
+	enumVisibleOut  []VisibleWindowInfo
+)
+
+func enumVisibleWindowsProc(hwnd uintptr, _ uintptr) uintptr {
 	const dwmwaCloaked = 14
-	cb := syscall.NewCallback(func(hwnd uintptr, _ uintptr) uintptr {
-		if hwnd == 0 || hwnd == h.hwnd {
-			return 1
-		}
-		vis, _, _ := procIsWindowVisible.Call(hwnd)
-		if vis == 0 {
-			return 1
-		}
-		iconic, _, _ := procIsIconic.Call(hwnd)
-		if iconic != 0 {
-			return 1
-		}
-		var cloaked uint32
-		if hr, _, _ := procDwmGetWindowAttribute.Call(hwnd, dwmwaCloaked, uintptr(unsafe.Pointer(&cloaked)), unsafe.Sizeof(cloaked)); hr == 0 && cloaked != 0 {
-			return 1
-		}
-		var r rect
-		if ok, _, _ := procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&r))); ok == 0 {
-			return 1
-		}
-		w := int(r.Right - r.Left)
-		hPx := int(r.Bottom - r.Top)
-		if w < 40 || hPx < 40 {
-			return 1
-		}
-		var titleBuf [256]uint16
-		n, _, _ := procGetWindowTextW.Call(hwnd, uintptr(unsafe.Pointer(&titleBuf[0])), uintptr(len(titleBuf)))
-		title := ""
-		if n > 0 {
-			title = strings.TrimSpace(windows.UTF16ToString(titleBuf[:n]))
-		}
-		appName := strings.TrimSpace(getWindowProcessName(hwnd))
-		if title == "" && appName == "" {
-			return 1
-		}
-		out = append(out, VisibleWindowInfo{
-			AppName: appName,
-			Title:   title,
-			Bounds: ScreenBounds{
-				Left:   int(r.Left),
-				Top:    int(r.Top),
-				Width:  w,
-				Height: hPx,
-			},
-		})
+	if hwnd == 0 || hwnd == enumVisibleSelf {
 		return 1
+	}
+	vis, _, _ := procIsWindowVisible.Call(hwnd)
+	if vis == 0 {
+		return 1
+	}
+	iconic, _, _ := procIsIconic.Call(hwnd)
+	if iconic != 0 {
+		return 1
+	}
+	var cloaked uint32
+	if hr, _, _ := procDwmGetWindowAttribute.Call(hwnd, dwmwaCloaked, uintptr(unsafe.Pointer(&cloaked)), unsafe.Sizeof(cloaked)); hr == 0 && cloaked != 0 {
+		return 1
+	}
+	var r rect
+	if ok, _, _ := procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&r))); ok == 0 {
+		return 1
+	}
+	w := int(r.Right - r.Left)
+	hPx := int(r.Bottom - r.Top)
+	if w < 40 || hPx < 40 {
+		return 1
+	}
+	var titleBuf [256]uint16
+	n, _, _ := procGetWindowTextW.Call(hwnd, uintptr(unsafe.Pointer(&titleBuf[0])), uintptr(len(titleBuf)))
+	title := ""
+	if n > 0 {
+		title = strings.TrimSpace(windows.UTF16ToString(titleBuf[:n]))
+	}
+	appName := strings.TrimSpace(getWindowProcessName(hwnd))
+	if title == "" && appName == "" {
+		return 1
+	}
+	enumVisibleOut = append(enumVisibleOut, VisibleWindowInfo{
+		AppName: appName,
+		Title:   title,
+		Bounds: ScreenBounds{
+			Left:   int(r.Left),
+			Top:    int(r.Top),
+			Width:  w,
+			Height: hPx,
+		},
 	})
-	procEnumWindows.Call(cb, 0)
+	return 1
+}
+
+func (h *WindowsHost) ListVisibleWindows() []VisibleWindowInfo {
+	enumVisibleOnce.Do(func() {
+		enumVisibleCB = syscall.NewCallback(enumVisibleWindowsProc)
+	})
+	enumVisibleMu.Lock()
+	defer enumVisibleMu.Unlock()
+	enumVisibleSelf = h.hwnd
+	enumVisibleOut = nil
+	procEnumWindows.Call(enumVisibleCB, 0)
+	out := make([]VisibleWindowInfo, len(enumVisibleOut))
+	copy(out, enumVisibleOut)
+	enumVisibleOut = nil
 	return out
 }
 
@@ -1883,13 +1901,17 @@ func (h *WindowsHost) captureAnnotatedJPEG(fg uintptr, markX, markY int) (string
 		return b64, err
 	}
 	cfg := h.store.Get()
-	raw, decErr := base64.StdEncoding.DecodeString(b64)
-	if decErr != nil {
+	wins := h.ListVisibleWindows()
+	if !HasVisibleSensitiveWindow(bounds, wins, cfg.NeverWatchApps, cfg.SensitiveWindowMask) {
 		return b64, nil
 	}
-	redacted, _, redErr := RedactSensitiveRegionsInJPEG(raw, bounds, h.ListVisibleWindows(), cfg.NeverWatchApps, cfg.SensitiveWindowMask)
+	raw, decErr := base64.StdEncoding.DecodeString(b64)
+	if decErr != nil {
+		return "", fmt.Errorf("privacy redaction failed decoding screenshot: %w", decErr)
+	}
+	redacted, _, redErr := RedactSensitiveRegionsInJPEG(raw, bounds, wins, cfg.NeverWatchApps, cfg.SensitiveWindowMask)
 	if redErr != nil || len(redacted) == 0 {
-		return b64, nil
+		return "", fmt.Errorf("privacy redaction failed obscuring private window: %w", redErr)
 	}
 	return base64.StdEncoding.EncodeToString(redacted), nil
 }
@@ -2081,39 +2103,59 @@ func sendShortcutCombo(shortcut string) {
 	}
 }
 
+var (
+	focusAppOnce       sync.Once
+	focusAppCB         uintptr
+	focusAppMu         sync.Mutex
+	focusAppSelf       uintptr
+	focusAppTargetApp  string
+	focusAppTargetHint string
+	focusAppFound      uintptr
+)
+
+func focusAppEnumProc(hwnd, _ uintptr) uintptr {
+	if hwnd == 0 || hwnd == focusAppSelf {
+		return 1
+	}
+	vis, _, _ := procIsWindowVisible.Call(hwnd)
+	if vis == 0 {
+		return 1
+	}
+	procName := strings.ToLower(getWindowProcessName(hwnd))
+	if procName == "" || procName == "lavistoagent" {
+		return 1
+	}
+	var buf [256]uint16
+	n, _, _ := procGetWindowTextW.Call(hwnd, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+	winTitle := strings.ToLower(windows.UTF16ToString(buf[:n]))
+	if winTitle == "" {
+		return 1
+	}
+	if (focusAppTargetApp != "" && (strings.Contains(procName, focusAppTargetApp) || strings.Contains(focusAppTargetApp, procName))) ||
+		(focusAppTargetHint != "" && strings.Contains(winTitle, focusAppTargetHint)) {
+		focusAppFound = hwnd
+		return 0
+	}
+	return 1
+}
+
 func (h *WindowsHost) focusAppWindow(appName, titleHint string) uintptr {
 	targetApp := strings.ToLower(strings.TrimSpace(appName))
 	targetHint := strings.ToLower(strings.TrimSpace(titleHint))
 	if targetApp == "" && targetHint == "" {
 		return 0
 	}
-	var found uintptr
-	cb := syscall.NewCallback(func(hwnd, lParam uintptr) uintptr {
-		if hwnd == 0 || hwnd == h.hwnd {
-			return 1
-		}
-		vis, _, _ := procIsWindowVisible.Call(hwnd)
-		if vis == 0 {
-			return 1
-		}
-		procName := strings.ToLower(getWindowProcessName(hwnd))
-		if procName == "" || procName == "lavistoagent" {
-			return 1
-		}
-		buf := make([]uint16, 256)
-		n, _, _ := procGetWindowTextW.Call(hwnd, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
-		winTitle := strings.ToLower(windows.UTF16ToString(buf[:n]))
-		if winTitle == "" {
-			return 1
-		}
-		if (targetApp != "" && (strings.Contains(procName, targetApp) || strings.Contains(targetApp, procName))) ||
-			(targetHint != "" && strings.Contains(winTitle, targetHint)) {
-			found = hwnd
-			return 0
-		}
-		return 1
+	focusAppOnce.Do(func() {
+		focusAppCB = syscall.NewCallback(focusAppEnumProc)
 	})
-	procEnumWindows.Call(cb, 0)
+	focusAppMu.Lock()
+	focusAppSelf = h.hwnd
+	focusAppTargetApp = targetApp
+	focusAppTargetHint = targetHint
+	focusAppFound = 0
+	procEnumWindows.Call(focusAppCB, 0)
+	found := focusAppFound
+	focusAppMu.Unlock()
 	if found != 0 {
 		procShowWindow.Call(found, swRestore)
 		procSetForegroundWindow.Call(found)
@@ -3022,7 +3064,25 @@ func (h *WindowsHost) CaptureScreenRegionInteractive() (string, error) {
 	if err := jpeg.Encode(&out, img, &jpeg.Options{Quality: 85}); err != nil {
 		return "", err
 	}
-	return base64.StdEncoding.EncodeToString(out.Bytes()), nil
+	jpegBytes := out.Bytes()
+	if h.store != nil {
+		cfg := h.store.Get()
+		snipBounds := ScreenBounds{
+			Left:   bounds.Left + x1,
+			Top:    bounds.Top + y1,
+			Width:  cw,
+			Height: ch,
+		}
+		wins := h.ListVisibleWindows()
+		if HasVisibleSensitiveWindow(snipBounds, wins, cfg.NeverWatchApps, cfg.SensitiveWindowMask) {
+			redacted, _, redErr := RedactSensitiveRegionsInJPEG(jpegBytes, snipBounds, wins, cfg.NeverWatchApps, cfg.SensitiveWindowMask)
+			if redErr != nil || len(redacted) == 0 {
+				return "", fmt.Errorf("snip privacy redaction failed obscuring private window: %w", redErr)
+			}
+			jpegBytes = redacted
+		}
+	}
+	return base64.StdEncoding.EncodeToString(jpegBytes), nil
 }
 
 // =========================================================================

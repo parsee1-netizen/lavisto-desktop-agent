@@ -26,8 +26,8 @@ var embeddedWeb embed.FS
 
 const (
 	githubRepo       = "parsee1-netizen/lavisto-desktop-agent"
-	updateVersionURL = "https://github.com/parsee1-netizen/lavisto-desktop-agent/releases/latest/download/version.json"
-	installerRawURL  = "https://github.com/parsee1-netizen/lavisto-desktop-agent/releases/latest/download/Lavisto-Agent-Setup.msi"
+	updateVersionURL = "https://raw.githubusercontent.com/parsee1-netizen/lavisto-desktop-agent/main/version.json"
+	installerRawURL  = "https://github.com/parsee1-netizen/lavisto-desktop-agent/releases/download/v" + AppVersion + "/Lavisto-Agent-Setup.msi"
 )
 
 type Server struct {
@@ -1788,7 +1788,14 @@ func (s *Server) handleConversation(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleActiveWindow(w http.ResponseWriter, r *http.Request) {
 	title := ""
 	if s.host != nil {
-		title = s.host.GetActiveWindow()
+		cfg := s.store.Get()
+		rawTitle := s.host.GetActiveWindow()
+		rawApp := s.host.GetActiveAppName()
+		if sensitive, _ := IsSensitiveWindowWithCustom(rawApp, rawTitle, cfg.NeverWatchApps, cfg.SensitiveWindowMask); sensitive {
+			title = "[Private Window]"
+		} else {
+			title = rawTitle
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"title": title})
 }
@@ -1834,6 +1841,7 @@ func (s *Server) isClipboardHashTaintedLocked(h string) bool {
 
 // captureRedactedMonitorJPEG captures the active monitor and blurs/frosts ANY visible
 // sensitive or Never-Watch windows directly inside the JPEG pixels (even when not focused).
+// Strictly fails closed if a private/Never-Watch window is visible and redaction errors.
 func (s *Server) captureRedactedMonitorJPEG() (b64 string, bounds ScreenBounds, redacted []string, err error) {
 	if s.host == nil {
 		return "", ScreenBounds{}, nil, errors.New("desktop host unavailable")
@@ -1847,17 +1855,17 @@ func (s *Server) captureRedactedMonitorJPEG() (b64 string, bounds ScreenBounds, 
 		return b64, bounds, nil, nil
 	}
 	wins := lister.ListVisibleWindows()
-	if len(wins) == 0 {
+	cfg := s.store.Get()
+	if !HasVisibleSensitiveWindow(bounds, wins, cfg.NeverWatchApps, cfg.SensitiveWindowMask) {
 		return b64, bounds, nil, nil
 	}
 	raw, decErr := base64.StdEncoding.DecodeString(b64)
 	if decErr != nil {
-		return b64, bounds, nil, nil
+		return "", bounds, nil, fmt.Errorf("screenshot blocked: failed decoding image for private-window redaction: %w", decErr)
 	}
-	cfg := s.store.Get()
 	redactedBytes, labels, redErr := RedactSensitiveRegionsInJPEG(raw, bounds, wins, cfg.NeverWatchApps, cfg.SensitiveWindowMask)
 	if redErr != nil || len(redactedBytes) == 0 {
-		return b64, bounds, nil, nil
+		return "", bounds, nil, fmt.Errorf("screenshot blocked: failed blurring private windows: %w", redErr)
 	}
 	return base64.StdEncoding.EncodeToString(redactedBytes), bounds, labels, nil
 }
@@ -1923,11 +1931,20 @@ func (s *Server) handleDesktopStatus(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	matched := s.workflows.MatchForApp(appName, title)
+	publicTitle := title
+	publicApp := appName
+	var matched []LearnedWorkflow
+	if sensitiveActive {
+		// Never expose Never-Watch or sensitive window titles/app names to callers or AI tools.
+		publicTitle = "[Private Window]"
+		publicApp = "Private App"
+	} else {
+		matched = s.workflows.MatchForApp(appName, title)
+	}
 	wfStatus := s.workflows.Status()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"activeWindow":          title,
-		"activeApp":             appName,
+		"activeWindow":          publicTitle,
+		"activeApp":             publicApp,
 		"inMeeting":             inMeeting,
 		"meetingApp":            meetingApp,
 		"matchedWorkflows":      matched,
@@ -3424,6 +3441,16 @@ func (s *Server) handleSnipRegion(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "desktop host unavailable"})
 		return
 	}
+	// Block interactive snip if any Never-Watch app is currently visible on screen and cannot be redacted by the host.
+	cfg := s.store.Get()
+	var redactedLabels []string
+	if lister, ok := s.host.(VisibleWindowLister); ok {
+		for _, vw := range lister.ListVisibleWindows() {
+			if matched, label := MatchNeverWatchApp(vw.AppName, vw.Title, cfg.NeverWatchApps); matched {
+				redactedLabels = append(redactedLabels, label)
+			}
+		}
+	}
 	doneCapture := s.beginScreenCapture()
 	defer doneCapture()
 	b64, err := s.host.CaptureScreenRegionInteractive()
@@ -3431,8 +3458,23 @@ func (s *Server) handleSnipRegion(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
+	// Defense-in-depth: verify snip image is valid JPEG if any Never-Watch window was visible on screen.
+	if len(redactedLabels) > 0 {
+		if raw, decErr := base64.StdEncoding.DecodeString(b64); decErr != nil || len(raw) < 4 || raw[0] != 0xFF || raw[1] != 0xD8 {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Snip blocked: could not verify private-window redaction while a Never Watch app is visible."})
+			return
+		}
+	}
 	s.usage.RecordEvent("vision_call", 0)
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "mimeType": "image/jpeg", "data": b64})
+	s.sent.Record(SentPayloadEntry{
+		Kind:            "screenshot",
+		Source:          "snip_region",
+		Summary:         fmt.Sprintf("Snip-to-Ask region (%d KB)", max(1, (len(b64)*3/4)/1024)),
+		SizeBytes:       (len(b64) * 3) / 4,
+		RedactedWindows: redactedLabels,
+		UserConfirmed:   true,
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "mimeType": "image/jpeg", "data": b64, "redactedWindows": redactedLabels})
 }
 
 func (s *Server) handleSubtitleOverlay(w http.ResponseWriter, r *http.Request) {

@@ -2379,8 +2379,12 @@ async function handleFunctionCall(ev) {
     if (name === "get_active_window") {
       showToolToast("Checking your active Windows app...");
       const data = await api("/api/desktop/status");
-      state.lastActiveApp = data.activeApp || "";
-      result = { active_window_title: data.activeWindow || "Windows Desktop", active_app: data.activeApp || "" };
+      if (data.sensitiveActive) {
+        result = { active_window_title: "[Private Window]", active_app: "Private App", privacy_masked: true };
+      } else {
+        state.lastActiveApp = data.activeApp || "";
+        result = { active_window_title: data.activeWindow || "Windows Desktop", active_app: data.activeApp || "" };
+      }
     } else if (name === "capture_desktop_screen") {
       let confirmed = state.config?.confirmAIActions === false;
       if (!confirmed) {

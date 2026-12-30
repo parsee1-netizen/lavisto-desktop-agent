@@ -816,6 +816,30 @@ type VisibleWindowInfo struct {
 	Bounds  ScreenBounds `json:"bounds"`
 }
 
+// HasVisibleSensitiveWindow returns true when any visible sensitive or Never-Watch
+// window overlaps monitorBounds so callers can strictly fail closed if redaction errors.
+func HasVisibleSensitiveWindow(monitorBounds ScreenBounds, windows []VisibleWindowInfo, neverWatch []string, maskBuiltins bool) bool {
+	if len(windows) == 0 || monitorBounds.Width <= 0 || monitorBounds.Height <= 0 {
+		return false
+	}
+	for _, w := range windows {
+		if w.Bounds.Width <= 0 || w.Bounds.Height <= 0 {
+			continue
+		}
+		if sensitive, _ := IsSensitiveWindowWithCustom(w.AppName, w.Title, neverWatch, maskBuiltins); !sensitive {
+			continue
+		}
+		interLeft := max(monitorBounds.Left, w.Bounds.Left)
+		interTop := max(monitorBounds.Top, w.Bounds.Top)
+		interRight := min(monitorBounds.Left+monitorBounds.Width, w.Bounds.Left+w.Bounds.Width)
+		interBottom := min(monitorBounds.Top+monitorBounds.Height, w.Bounds.Top+w.Bounds.Height)
+		if interRight > interLeft && interBottom > interTop {
+			return true
+		}
+	}
+	return false
+}
+
 // RedactSensitiveRegionsInJPEG blurs and frosts any visible sensitive or Never-Watch
 // windows directly inside a captured JPEG screenshot (even when side-by-side or unfocused).
 func RedactSensitiveRegionsInJPEG(jpegBytes []byte, monitorBounds ScreenBounds, windows []VisibleWindowInfo, neverWatch []string, maskBuiltins bool) ([]byte, []string, error) {
