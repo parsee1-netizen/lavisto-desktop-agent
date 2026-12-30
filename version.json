@@ -1,9 +1,9 @@
 {
   "authenticodeSigned": false,
   "downloadUrl": "https://github.com/parsee1-netizen/lavisto-desktop-agent/releases/download/v2.8.1/Lavisto-Agent-Setup.msi",
-  "exeSha256": "0e46251bd126dfb7c48bcd875693b71913034e6b5d091159cef047d864fe69f0",
+  "exeSha256": "782af34a2ca8e77a2fb7e96066f318d234a3780978d9c8557143dcecef9f2550",
   "notes": "v2.8.1 Maintenance \u0026 Windows Reliability Release: fixes Windows local-file sandbox false positives on parent profile paths (IsSafeUserFilePath / SearchLocalFiles / read-file), adds native windows-latest Go test verification in CI (51/51 passing), and keeps Ed25519-signed updates and SHA-256 checksums synced automatically.",
-  "sha256": "84576ddb11b0f7a52cb954520183c341781f730cd75dbf4db03e22bccf792f3e",
-  "signature": "YRxiHtS8Vc/0wUhvl9oyCUK9P+1lDU0c+7/ssrCfJO5Mwmit+a7EKrwLafxfKvlrHslaSOEIpal/qyrWjyvWCw==",
+  "sha256": "8fd20e3adb0ac983a2b4519358eed5c8b14549d657cedcfc78073868d66fa6ce",
+  "signature": "YeWiXnKZIdSPWbO3OSnRVAARkCJDptnYoegipilt1E/ei4VjCVzIKiXIfSNLO6vubVmAmEXo6BlUoXh9pz3DAg==",
   "version": "2.8.1"
 }
