@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -305,7 +306,7 @@ func TestStage6AccountSubscriptionAndAnalytics(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected usage.json on disk: %v", err)
 	}
-	if st.Mode().Perm() != 0o600 {
+	if runtime.GOOS != "windows" && st.Mode().Perm() != 0o600 {
 		t.Fatalf("expected usage.json mode 0600, got %o", st.Mode().Perm())
 	}
 

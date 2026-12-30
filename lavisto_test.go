@@ -750,6 +750,7 @@ func TestExplicitConsentCaptureIndicatorsAndEmergencyStop(t *testing.T) {
 func TestDesktopAutomationSecurityAndAuditLog(t *testing.T) {
 	tmpHome := t.TempDir()
 	t.Setenv("HOME", tmpHome)
+	t.Setenv("USERPROFILE", tmpHome)
 	docsDir := filepath.Join(tmpHome, "Documents")
 	sshDir := filepath.Join(docsDir, ".ssh")
 	pwDir := filepath.Join(docsDir, "Passwords")
@@ -963,6 +964,7 @@ func TestFileUploadValidationAndLocalFileSandbox(t *testing.T) {
 	// Point HOME to an isolated temp directory for safeUserRoots()
 	tmpHome := t.TempDir()
 	t.Setenv("HOME", tmpHome)
+	t.Setenv("USERPROFILE", tmpHome)
 	docsDir := filepath.Join(tmpHome, "Documents")
 	_ = os.MkdirAll(docsDir, 0o755)
 

@@ -202,6 +202,7 @@ func TestStage5RoutineReliabilityAndMultiTokenFileSearch(t *testing.T) {
 	// 3. Multi-token relevance search finds out-of-order words & ranks exact/filename matches first
 	tmpHome := t.TempDir()
 	t.Setenv("HOME", tmpHome)
+	t.Setenv("USERPROFILE", tmpHome)
 	docsDir := filepath.Join(tmpHome, "Documents")
 	subDir := filepath.Join(docsDir, "finance")
 	_ = os.MkdirAll(subDir, 0o755)

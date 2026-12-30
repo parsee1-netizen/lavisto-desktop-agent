@@ -595,6 +595,7 @@ func TestSecurityOversizedUploads(t *testing.T) {
 	// 5. Local file read > 12 MB -> 400
 	tmpHome := t.TempDir()
 	t.Setenv("HOME", tmpHome)
+	t.Setenv("USERPROFILE", tmpHome)
 	docsDir := filepath.Join(tmpHome, "Documents")
 	_ = os.MkdirAll(docsDir, 0o755)
 	bigFile := filepath.Join(docsDir, "oversized.txt")
