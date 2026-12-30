@@ -9,7 +9,7 @@ on:
       require_authenticode:
         description: "Fail build if Authenticode Windows code signing certificate is not configured"
         required: false
-        default: "false"
+        default: false
         type: boolean
 
 permissions:
@@ -79,11 +79,40 @@ jobs:
           go build -ldflags="$ldflags" -o dist/LavistoAgent.exe .
       - name: Package MSI and EXE installers
         run: |
+          foreach ($dir in @(
+            "$env:WIX\bin",
+            "C:\Program Files (x86)\WiX Toolset v3.14\bin",
+            "C:\Program Files (x86)\WiX Toolset v3.11\bin",
+            "C:\Program Files (x86)\NSIS"
+          )) {
+            if ($dir -and (Test-Path $dir)) { $env:Path = "$dir;$env:Path" }
+          }
+          if (-not (Get-Command candle.exe -ErrorAction SilentlyContinue)) {
+            choco install wixtoolset -y --no-progress
+            foreach ($dir in @("C:\Program Files (x86)\WiX Toolset v3.14\bin", "C:\Program Files (x86)\WiX Toolset v3.11\bin")) {
+              if (Test-Path $dir) { $env:Path = "$dir;$env:Path" }
+            }
+          }
+          if (-not (Get-Command makensis.exe -ErrorAction SilentlyContinue)) {
+            choco install nsis -y --no-progress
+            if (Test-Path "C:\Program Files (x86)\NSIS") { $env:Path = "C:\Program Files (x86)\NSIS;$env:Path" }
+          }
           candle.exe -arch x64 installer/LavistoSetup.wxs -o dist/LavistoSetup.wixobj
-          light.exe -o dist/Lavisto-Agent-Setup.msi dist/LavistoSetup.wixobj
+          light.exe -sice:ICE38 -sice:ICE43 -sice:ICE64 -sice:ICE91 -o dist/Lavisto-Agent-Setup.msi dist/LavistoSetup.wixobj
           makensis.exe /V2 installer/LavistoSetup.nsi
+      - name: Detect Authenticode signing mode
+        id: sign_mode
+        env:
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_ENDPOINT: ${{ secrets.AZURE_TRUSTED_SIGNING_ENDPOINT }}
+        run: |
+          if ($env:AZURE_TENANT_ID -and $env:AZURE_TENANT_ID.Trim().Length -gt 0 -and $env:AZURE_ENDPOINT -and $env:AZURE_ENDPOINT.Trim().Length -gt 0) {
+            "use_azure=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          } else {
+            "use_azure=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          }
       - name: Authenticode Code Sign via Azure Trusted Signing (if configured)
-        if: ${{ secrets.AZURE_TENANT_ID != '' && secrets.AZURE_TRUSTED_SIGNING_ENDPOINT != '' }}
+        if: steps.sign_mode.outputs.use_azure == 'true'
         uses: azure/trusted-signing-action@v0.5.1
         with:
           azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
@@ -103,7 +132,7 @@ jobs:
           SIGN_PFX_PASSWORD: ${{ secrets.WINDOWS_SIGNING_CERT_PASSWORD }}
           LAVISTO_UPDATE_PRIVATE_KEY_B64: ${{ secrets.LAVISTO_UPDATE_PRIVATE_KEY_B64 }}
           LAVISTO_UPDATE_PUBKEY_B64: ${{ secrets.LAVISTO_UPDATE_PUBKEY_B64 }}
-          AZURE_USED: ${{ secrets.AZURE_TENANT_ID != '' && secrets.AZURE_TRUSTED_SIGNING_ENDPOINT != '' }}
+          AZURE_USED: ${{ steps.sign_mode.outputs.use_azure }}
           REQUIRE_SIGNING: ${{ inputs.require_authenticode }}
         run: |
           $ver = (Get-Content version.json -Raw | ConvertFrom-Json).version
