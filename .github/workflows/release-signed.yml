@@ -57,6 +57,10 @@ jobs:
         run: |
           npm --prefix frontend-build ci || npm --prefix frontend-build install
           npx --prefix frontend-build esbuild frontend-build/src/app.js --bundle --format=iife --target=es2022 --minify --outfile=web/app.bundle.js
+      - name: Run automated Go test suite (Windows native)
+        run: |
+          go vet ./...
+          go test -v -count=1 ./...
       - name: Compile Windows resources & unstripped Windows binary
         env:
           GOOS: windows
