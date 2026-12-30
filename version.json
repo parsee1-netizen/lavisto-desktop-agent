@@ -1,8 +1,8 @@
 {
   "downloadUrl": "https://github.com/parsee1-netizen/lavisto-desktop-agent/releases/download/v2.8.0/Lavisto-Agent-Setup.msi",
-  "exeSha256": "08722ebff01cff5dd263a6e4ce46701aeb6c6c2033563a7fce5742c058dbf67a",
+  "exeSha256": "5c562d5e75c4ae2c31b59ad55be156db67fde1737fb222c6e13dd8e95f28e644",
   "notes": "v2.8.0 Full Production Upgrade (Stages 1-7): hardened loopback API \u0026 Windows DPAPI vault, explicit privacy consent + Ctrl+Shift+X Emergency Stop, half-open circuit breaker \u0026 conversation continuity, multi-monitor snap \u0026 tray lifecycle, 44 KiB WebRTC vision dedup + 20+ multilingual voice, privacy-filtered Follow-Me workflow learning, enforced commercial quotas \u0026 /api/account licensing, mandatory SHA-256 verified updates, and Go 1.26.12 (0 CVEs).",
-  "sha256": "4be37009af6e53d7ebf7425de78b16b78302e7f6963c14062565a853c3f45624",
-  "signature": "DD7y0Djinr6TT9QFUmfHYLzf+i4qdlCNyVmMeNG/130UwWqntH3WaEIL4FXnLi1okMjvy9/G433PX7H6e8TxCA==",
+  "sha256": "9670255eb9fed78788df239dc5046255952088c150863ba5e1c6a0896429778e",
+  "signature": "zCckFx77egDaQ6m06O41Zbh12385Lldx2zQQhbiygYWBespv6TBZ09650Z80wyI7wDUyJltR3uPE41Jc0GdyAw==",
   "version": "2.8.0"
 }

@@ -12,7 +12,7 @@
       InstallerVersion="405"
       Compressed="yes"
       InstallScope="perUser"
-      Description="Lavisto Desktop Agent — Native Windows Live AI Companion"
+      Description="Lavisto Desktop Agent - Native Windows Live AI Companion"
       Comments="Installs Lavisto Desktop Agent for the current Windows user." />
 
     <MajorUpgrade DowngradeErrorMessage="A newer version of Lavisto Desktop Agent is already installed." />

@@ -98,8 +98,11 @@ jobs:
             if (Test-Path "C:\Program Files (x86)\NSIS") { $env:Path = "C:\Program Files (x86)\NSIS;$env:Path" }
           }
           candle.exe -arch x64 installer/LavistoSetup.wxs -o dist/LavistoSetup.wixobj
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           light.exe -sice:ICE38 -sice:ICE43 -sice:ICE64 -sice:ICE91 -o dist/Lavisto-Agent-Setup.msi dist/LavistoSetup.wixobj
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           makensis.exe /V2 installer/LavistoSetup.nsi
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Detect Authenticode signing mode
         id: sign_mode
         env:
