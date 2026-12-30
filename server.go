@@ -3674,7 +3674,7 @@ func (s *Server) handleReadLocalFile(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "access limited to safe non-executable files in Documents, Downloads, Desktop, and Pictures/Lavisto Art"})
 		return
 	}
-	if !IsAllowedReadableFile(clean) {
+	if !IsAllowedReadableFile(filepath.Base(clean)) {
 		s.audit.Record("file", "file_read", auditPath, "blocked", "blocked file extension or name", false)
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "file type is blocked or unsupported for local reading"})
 		return

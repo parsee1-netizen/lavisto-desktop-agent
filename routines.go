@@ -331,7 +331,8 @@ func IsSafeUserFilePath(p string) bool {
 	}
 
 	// Reject any sensitive or hidden subfolder inside allowed user roots (e.g. Documents/.ssh, Desktop/Passwords, .git).
-	if rel, err := filepath.Rel(matchedRoot, resolved); err != nil || HasSensitivePathSegment(rel) {
+	rel, err := filepath.Rel(matchedRoot, resolved)
+	if err != nil || HasSensitivePathSegment(rel) {
 		return false
 	}
 	// Allow opening safe non-sensitive subdirectories (e.g., Documents/Lavisto Notes),
@@ -339,7 +340,7 @@ func IsSafeUserFilePath(p string) bool {
 	if info, err := os.Stat(resolved); err == nil && info.IsDir() {
 		return true
 	}
-	return !IsBlockedFilename(resolved)
+	return !IsBlockedFilename(rel)
 }
 
 func scoreLocalFileMatch(fnameLow, pathLow string, tokens []string) (int, bool) {
@@ -413,7 +414,7 @@ func SearchLocalFiles(query, extFilter string) []LocalFileMatch {
 				return nil
 			}
 			fname := d.Name()
-			if strings.HasPrefix(fname, ".") || strings.EqualFold(fname, "desktop.ini") || IsBlockedFilename(p) {
+			if strings.HasPrefix(fname, ".") || strings.EqualFold(fname, "desktop.ini") || IsBlockedFilename(fname) {
 				return nil
 			}
 			fext := strings.ToLower(filepath.Ext(fname))
