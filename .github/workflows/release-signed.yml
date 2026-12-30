@@ -144,9 +144,9 @@ jobs:
             $env:SIGN_PFX_PATH = "$env:TEMP\signing.pfx"
           }
           try {
-            $scriptArgs = @("-Version", $ver)
-            if ($env:AZURE_USED -eq "true") { $scriptArgs += "-AlreadySigned" }
-            if ($env:REQUIRE_SIGNING -eq "true") { $scriptArgs += "-RequireSigning" }
+            $scriptArgs = @{ Version = $ver }
+            if ($env:AZURE_USED -eq "true") { $scriptArgs["AlreadySigned"] = $true }
+            if ($env:REQUIRE_SIGNING -eq "true") { $scriptArgs["RequireSigning"] = $true }
             .\scripts\sign-release.ps1 @scriptArgs
           } finally {
             if (Test-Path "$env:TEMP\signing.pfx") {
